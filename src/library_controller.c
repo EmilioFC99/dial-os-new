@@ -131,31 +131,6 @@ uint32_t library_shortest_slice_distance(uint32_t first_slice, uint32_t second_s
     return diff < wrap ? diff : wrap;
 }
 
-void library_compute_windowed_crate_bars(uint32_t total_count, float scroll_position,
-                                         struct library_crate_bars_window *window_out) {
-    if (window_out == NULL) {
-        return;
-    }
-    if (total_count == 0u) {
-        window_out->start_index = 0u;
-        window_out->window_count = 0u;
-        window_out->total_count = 0u;
-        return;
-    }
-    uint32_t window_count = total_count < 7u ? total_count : 7u;
-    int32_t centered = (int32_t)lroundf(scroll_position) - (int32_t)(window_count / 2u);
-    int32_t max_start = (int32_t)(total_count - window_count);
-    if (centered < 0) {
-        centered = 0;
-    }
-    if (centered > max_start) {
-        centered = max_start;
-    }
-    window_out->start_index = (uint32_t)centered;
-    window_out->window_count = window_count;
-    window_out->total_count = total_count;
-}
-
 uint32_t library_compute_sort_wheel_slots_for_view(float anchor_x, float anchor_y,
                                                    bool exclude_liked_first,
                                                    struct library_sort_wheel_slot *slots_out) {
@@ -539,9 +514,7 @@ static void populate_view_from_db(struct library_controller *controller,
         view->target_index = (int32_t)max_scroll;
     }
     if (view->kind == LIB_VIEW_ALBUMS && !view->is_artist_detail && !view->is_favorites_detail) {
-        snprintf(view->subtitle, sizeof(view->subtitle), "VINYL CRATE \xC2\xB7 %02u / %02u",
-                 view->item_count > 0u ? (unsigned)(view->target_index + 1) : 0u,
-                 (unsigned)view->item_count);
+        view->subtitle[0] = '\0';
     }
 
     const struct library_view_frame *active_view = library_controller_current_view(controller);
@@ -1395,25 +1368,20 @@ void library_controller_step(struct library_controller *controller, float delta_
     /* Scroll snap spring */
     if (controller->stack_depth > 0u && controller->pointer_mode != LIB_PTR_LIST &&
         controller->pointer_mode != LIB_PTR_CRATE && controller->pointer_mode != LIB_PTR_ARC_SCROLL) {
-        struct library_view_frame *v = &controller->view_stack[controller->stack_depth - 1u];
-        float target_f = (float)v->target_index;
+        struct library_view_frame *active_frame =
+            &controller->view_stack[controller->stack_depth - 1u];
+        float target_f = (float)active_frame->target_index;
         float snap_blend = 1.0f - expf(-LIBRARY_SNAP_SPRING_RATE * dt);
-        v->scroll_position = lerp_f32(v->scroll_position, target_f, snap_blend);
-        if (fabsf(v->scroll_position - target_f) < 0.001f) {
-            v->scroll_position = target_f;
+        active_frame->scroll_position =
+            lerp_f32(active_frame->scroll_position, target_f, snap_blend);
+        if (fabsf(active_frame->scroll_position - target_f) < 0.001f) {
+            active_frame->scroll_position = target_f;
         }
-        if (v->kind == LIB_VIEW_ALBUMS && !v->is_artist_detail && !v->is_favorites_detail) {
-            int32_t focused = (int32_t)lroundf(v->scroll_position);
-            if (focused < 0) {
-                focused = 0;
-            }
-            if ((uint32_t)focused >= v->item_count && v->item_count > 0u) {
-                focused = (int32_t)(v->item_count - 1u);
-            }
-            snprintf(v->subtitle, sizeof(v->subtitle), "VINYL CRATE \xC2\xB7 %02u / %02u",
-                     v->item_count > 0u ? (unsigned)(focused + 1) : 0u, (unsigned)v->item_count);
+        if (active_frame->kind == LIB_VIEW_ALBUMS && !active_frame->is_artist_detail &&
+            !active_frame->is_favorites_detail) {
+            active_frame->subtitle[0] = '\0';
         }
-        maybe_schedule_viewport_prefetch(controller, v);
+        maybe_schedule_viewport_prefetch(controller, active_frame);
     }
 }
 
@@ -1459,6 +1427,36 @@ static bool point_in_circle(int32_t x, int32_t y, float cx, float cy, float radi
     float dx = (float)x - cx;
     float dy = (float)y - cy;
     return (dx * dx + dy * dy) <= (radius * radius);
+}
+
+static bool point_in_albums_sort_pill(int32_t x, int32_t y) {
+    return fabsf((float)x - LIBRARY_CRATE_SORT_BTN_X) <= LIBRARY_CRATE_SORT_PILL_HIT_HALF_W &&
+           fabsf((float)y - LIBRARY_CRATE_SORT_BTN_Y) <= LIBRARY_CRATE_SORT_PILL_HIT_HALF_H;
+}
+
+static void open_focused_album_tracklist(struct library_controller *controller,
+                                         const struct library_view_frame *view) {
+    if (controller == NULL || view == NULL || view->target_index < 0 ||
+        (uint32_t)view->target_index >= view->item_count) {
+        return;
+    }
+    struct library_db_row album_row;
+    if (!resolve_row_for_action(controller, view, (uint32_t)view->target_index, &album_row)) {
+        return;
+    }
+    struct library_view_frame *overlay = push_new_view(controller);
+    if (overlay == NULL) {
+        return;
+    }
+    overlay->kind = LIB_VIEW_TRACKS;
+    overlay->source_type = LIB_TRACKS_ALBUM;
+    overlay->context_id = album_row.id;
+    overlay->parent_album_row = album_row;
+    overlay->show_track_numbers = true;
+    snprintf(overlay->title, sizeof(overlay->title), "%s", album_row.title);
+    populate_view_from_db(controller, overlay);
+    controller->transition_direction = 1;
+    controller->transition_progress = 0.0f;
 }
 
 void library_controller_handle_touch(struct library_controller *controller,
@@ -1518,8 +1516,7 @@ void library_controller_handle_touch(struct library_controller *controller,
 
         /* 3. Sort buttons */
         if (view->kind == LIB_VIEW_ALBUMS && view->item_count > 0u &&
-            point_in_circle(event->x, event->y, LIBRARY_CRATE_SORT_BTN_X, LIBRARY_CRATE_SORT_BTN_Y,
-                            LIBRARY_BOTTOM_BTN_HIT_RADIUS_PX)) {
+            point_in_albums_sort_pill(event->x, event->y)) {
             controller->sort_long_press_armed = true;
             controller->sort_long_press_elapsed_seconds = 0.0f;
             return;
@@ -1532,14 +1529,20 @@ void library_controller_handle_touch(struct library_controller *controller,
             return;
         }
 
+        /* 3b. Album tracklist header swipe-down / back-swipe */
+        if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_ALBUM &&
+            event->y <= LIBRARY_ALBUM_TRACKS_HEADER_MAX_Y) {
+            controller->pointer_started_in_left_edge =
+                ((float)event->x <= LIBRARY_LIST_BACK_SWIPE_MAX_X);
+            controller->pointer_mode = LIB_PTR_ALBUM_TRACKS_HEADER;
+            return;
+        }
+
         /* 4. Check rim-pending for outer bezel touch */
         float rel_x = (float)event->x - (float)SCREEN_CENTER_X;
         float rel_y = (float)event->y - (float)SCREEN_CENTER_Y;
         float radius = hypotf(rel_x, rel_y);
-        if (view->kind != LIB_VIEW_EMPTY && radius >= LIBRARY_ARC_RIM_MIN_RADIUS_PX &&
-            !(view->kind == LIB_VIEW_ALBUMS &&
-              point_in_circle(event->x, event->y, LIBRARY_CRATE_NOTE_BTN_X,
-                              LIBRARY_CRATE_NOTE_BTN_Y, LIBRARY_BOTTOM_BTN_HIT_RADIUS_PX))) {
+        if (view->kind != LIB_VIEW_EMPTY && radius >= LIBRARY_ARC_RIM_MIN_RADIUS_PX) {
             controller->pointer_mode = LIB_PTR_RIM_PENDING;
             controller->pointer_started_in_left_edge =
                 ((float)event->x <= LIBRARY_RIM_BACK_SWIPE_MAX_X);
@@ -1653,6 +1656,14 @@ void library_controller_handle_touch(struct library_controller *controller,
                     clamp_f32(dx_total / BACK_SWIPE_PULL_DISTANCE_PX, 0.0f, 1.0f);
                 return;
             }
+            if (view->kind == LIB_VIEW_ALBUMS && view->item_count > 0u && dy_total <= -14.0f &&
+                fabsf(dy_total) > fabsf(dx_total) * 1.35f) {
+                controller->pointer_mode = LIB_PTR_CRATE_SWIPE_UP;
+                controller->pointer_last_x = event->x;
+                controller->pointer_last_y = event->y;
+                controller->pointer_last_timestamp_ms = event->timestamp_ms;
+                return;
+            }
             if (drift >= LIBRARY_TAP_DRIFT_LIMIT_PX) {
                 float rel_x = (float)event->x - (float)SCREEN_CENTER_X;
                 float rel_y = (float)event->y - (float)SCREEN_CENTER_Y;
@@ -1750,6 +1761,28 @@ void library_controller_handle_touch(struct library_controller *controller,
             return;
         }
 
+        if (controller->pointer_mode == LIB_PTR_CRATE_SWIPE_UP) {
+            controller->pointer_last_x = event->x;
+            controller->pointer_last_y = event->y;
+            controller->pointer_last_timestamp_ms = event->timestamp_ms;
+            return;
+        }
+
+        if (controller->pointer_mode == LIB_PTR_ALBUM_TRACKS_HEADER) {
+            if (controller->pointer_started_in_left_edge && dx_total >= 24.0f &&
+                dx_total > fabsf(dy_total) * 1.35f) {
+                controller->pointer_mode = LIB_PTR_BACK_SWIPE;
+                controller->back_swipe_progress =
+                    clamp_f32(dx_total / BACK_SWIPE_PULL_DISTANCE_PX, 0.0f, 1.0f);
+            } else if (dy_total >= LIBRARY_ALBUM_TRACKS_HEADER_DISMISS_PX &&
+                       dy_total > fabsf(dx_total) * 1.2f) {
+                (void)step_back_internal(controller, action_out);
+                controller->pointer_mode = LIB_PTR_NONE;
+                controller->pointer_active = false;
+            }
+            return;
+        }
+
         /* Standard list / crate / back-swipe drag */
         if (controller->pointer_started_in_left_edge && dx_total >= 26.0f &&
             fabsf(dx_total) > fabsf(dy_total) * 1.45f) {
@@ -1762,6 +1795,16 @@ void library_controller_handle_touch(struct library_controller *controller,
 
         uint32_t max_scroll = view_max_scroll(view);
         if (controller->pointer_mode == LIB_PTR_CRATE) {
+            if (view->item_count > 0u && dy_total <= -14.0f &&
+                fabsf(dy_total) > fabsf(dx_total) * 1.35f && fabsf(dx_total) < 28.0f) {
+                view->scroll_position = controller->pointer_start_scroll;
+                controller->long_press_armed = false;
+                controller->pointer_mode = LIB_PTR_CRATE_SWIPE_UP;
+                controller->pointer_last_x = event->x;
+                controller->pointer_last_y = event->y;
+                controller->pointer_last_timestamp_ms = event->timestamp_ms;
+                return;
+            }
             float delta_slots = -dx_total / LIBRARY_DRAG_PX_PER_ALBUM;
             view->scroll_position =
                 clamp_f32(controller->pointer_start_scroll + delta_slots,
@@ -1771,6 +1814,15 @@ void library_controller_handle_touch(struct library_controller *controller,
                 ((float)(event->x - controller->pointer_last_x) / LIBRARY_DRAG_PX_PER_ALBUM) /
                 dt_sec;
         } else if (controller->pointer_mode == LIB_PTR_LIST) {
+            if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_ALBUM &&
+                controller->pointer_start_scroll <= 0.05f &&
+                dy_total >= LIBRARY_ALBUM_TRACKS_LIST_DISMISS_PX &&
+                dy_total > fabsf(dx_total) * 1.2f) {
+                (void)step_back_internal(controller, action_out);
+                controller->pointer_mode = LIB_PTR_NONE;
+                controller->pointer_active = false;
+                return;
+            }
             float px_per_item =
                 (view->kind == LIB_VIEW_HUB) ? LIBRARY_DRAG_PX_PER_PAIR : LIBRARY_DRAG_PX_PER_ROW;
             float delta_slots = -dy_total / px_per_item;
@@ -1818,6 +1870,21 @@ void library_controller_handle_touch(struct library_controller *controller,
                 controller->back_swipe_progress = 0.0f;
                 (void)step_back_internal(controller, action_out);
             }
+            return;
+        }
+
+        if (controller->pointer_mode == LIB_PTR_CRATE_SWIPE_UP) {
+            controller->pointer_mode = LIB_PTR_NONE;
+            if (view->kind == LIB_VIEW_ALBUMS &&
+                (float)(event->y - controller->pointer_start_y) <=
+                    -LIBRARY_CRATE_SONGS_SWIPE_COMMIT_PX) {
+                open_focused_album_tracklist(controller, view);
+            }
+            return;
+        }
+
+        if (controller->pointer_mode == LIB_PTR_ALBUM_TRACKS_HEADER) {
+            controller->pointer_mode = LIB_PTR_NONE;
             return;
         }
 
@@ -1931,9 +1998,7 @@ void library_controller_handle_touch(struct library_controller *controller,
         }
 
         if (view->kind == LIB_VIEW_ALBUMS) {
-            if (view->item_count > 0u &&
-                point_in_circle(event->x, event->y, LIBRARY_CRATE_SORT_BTN_X,
-                                LIBRARY_CRATE_SORT_BTN_Y, LIBRARY_BOTTOM_BTN_HIT_RADIUS_PX) &&
+            if (view->item_count > 0u && point_in_albums_sort_pill(event->x, event->y) &&
                 controller->database != NULL) {
                 enum library_sort_mode current_mode =
                     library_controller_effective_sort_mode(controller, view);
@@ -1944,31 +2009,6 @@ void library_controller_handle_touch(struct library_controller *controller,
                         (enum library_sort_mode)((next_mode + 1u) % LIBRARY_SORT_MODE_COUNT);
                 }
                 apply_sort_mode_for_current_view(controller, next_mode, action_out);
-                return;
-            }
-            if (point_in_circle(event->x, event->y, LIBRARY_CRATE_NOTE_BTN_X,
-                                LIBRARY_CRATE_NOTE_BTN_Y, LIBRARY_BOTTOM_BTN_HIT_RADIUS_PX) ||
-                point_in_circle(event->x, event->y, (float)SCREEN_CENTER_X, LIBRARY_CRATE_NOTE_BTN_Y,
-                                LIBRARY_BOTTOM_BTN_HIT_RADIUS_PX)) {
-                if (view->target_index >= 0 && (uint32_t)view->target_index < view->item_count) {
-                    struct library_db_row album_row;
-                    if (resolve_row_for_action(controller, view, (uint32_t)view->target_index,
-                                               &album_row)) {
-                        struct library_view_frame *overlay = push_new_view(controller);
-                        if (overlay != NULL) {
-                            overlay->kind = LIB_VIEW_TRACKS;
-                            overlay->source_type = LIB_TRACKS_ALBUM;
-                            overlay->context_id = album_row.id;
-                            overlay->parent_album_row = album_row;
-                            overlay->show_track_numbers = true;
-                            snprintf(overlay->title, sizeof(overlay->title), "%s",
-                                     album_row.title);
-                            populate_view_from_db(controller, overlay);
-                            controller->transition_direction = 1;
-                            controller->transition_progress = 0.0f;
-                        }
-                    }
-                }
                 return;
             }
             if ((event->x >= 108 && event->x <= 232 && event->y >= 90 && event->y <= 216) ||
@@ -2018,17 +2058,6 @@ void library_controller_handle_touch(struct library_controller *controller,
                 handle_hub_tile_tap(controller, (uint32_t)tile);
             }
             return;
-        }
-
-        if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_ALBUM &&
-            (point_in_circle(event->x, event->y, LIBRARY_CRATE_NOTE_BTN_X, LIBRARY_CRATE_NOTE_BTN_Y,
-                             LIBRARY_BOTTOM_BTN_HIT_RADIUS_PX) ||
-             point_in_circle(event->x, event->y, (float)SCREEN_CENTER_X, LIBRARY_CRATE_NOTE_BTN_Y,
-                             LIBRARY_BOTTOM_BTN_HIT_RADIUS_PX))) {
-            if (hit_test_curved_row(view, event->x, event->y) < 0) {
-                (void)step_back_internal(controller, action_out);
-                return;
-            }
         }
 
         int32_t row = hit_test_curved_row(view, event->x, event->y);

@@ -477,10 +477,15 @@ static void draw_standard_header(const struct framebuffer_surface *surface, cons
                                  const struct appearance_palette *palette, float alpha) {
     render_draw_filled_rect_alpha(surface, 166.0f, 20.0f + drift_y, 28.0f, 3.0f,
                                   palette->hairline_strong, alpha * 0.65f);
-    render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15, title, (float)SCREEN_CENTER_X,
-                             44.0f + drift_y, 184.0f, 0.0f, palette->ink_primary, alpha);
-    render_draw_marquee_text(surface, FONT_STYLE_MONO_9, subtitle, (float)SCREEN_CENTER_X,
-                             60.0f + drift_y, 196.0f, 0.0f, palette->ink_secondary, alpha);
+    if (subtitle == NULL || subtitle[0] == '\0') {
+        render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15, title, (float)SCREEN_CENTER_X,
+                                 50.0f + drift_y, 184.0f, 0.0f, palette->ink_primary, alpha);
+    } else {
+        render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15, title, (float)SCREEN_CENTER_X,
+                                 44.0f + drift_y, 184.0f, 0.0f, palette->ink_primary, alpha);
+        render_draw_marquee_text(surface, FONT_STYLE_MONO_9, subtitle, (float)SCREEN_CENTER_X,
+                                 60.0f + drift_y, 196.0f, 0.0f, palette->ink_secondary, alpha);
+    }
     render_draw_line_aa(surface, 128.0f, 72.0f + drift_y, 232.0f, 72.0f + drift_y, 1.0f,
                         palette->hairline_strong, alpha * 0.7f);
 }
@@ -848,18 +853,48 @@ static void draw_floating_circle_button(const struct framebuffer_surface *surfac
                        alpha);
 }
 
-static void draw_note_button_glyph(const struct framebuffer_surface *surface, float center_x,
-                                   float center_y, uint32_t color, float alpha) {
-    render_draw_filled_rect_alpha(surface, center_x - 5.5f, center_y + 2.5f, 4.5f, 3.6f, color,
-                                  alpha);
-    render_draw_filled_rect_alpha(surface, center_x + 1.5f, center_y + 1.0f, 4.5f, 3.6f, color,
-                                  alpha);
-    render_draw_line_aa(surface, center_x - 1.2f, center_y + 4.0f, center_x - 1.2f, center_y - 5.0f,
-                        1.65f, color, alpha);
-    render_draw_line_aa(surface, center_x - 1.2f, center_y - 5.0f, center_x + 5.8f, center_y - 6.5f,
-                        1.65f, color, alpha);
-    render_draw_line_aa(surface, center_x + 5.8f, center_y - 6.5f, center_x + 5.8f, center_y + 2.5f,
-                        1.65f, color, alpha);
+static const char *resolve_sort_pill_label(enum library_sort_mode mode) {
+    switch (mode) {
+        case LIBRARY_SORT_REVERSE_ALPHABETICAL:
+            return "Z\xE2\x80\x93" "A";
+        case LIBRARY_SORT_LIKED_FIRST:
+            return "LIKED";
+        case LIBRARY_SORT_RECENT:
+            return "RECENT";
+        case LIBRARY_SORT_OLDEST:
+            return "OLDEST";
+        case LIBRARY_SORT_ALPHABETICAL:
+        default:
+            return "A\xE2\x80\x93Z";
+    }
+}
+
+static void draw_floating_sort_pill(const struct framebuffer_surface *surface, float center_x,
+                                    float center_y, enum library_sort_mode mode,
+                                    bool highlighted_border,
+                                    const struct appearance_palette *palette, bool is_dark,
+                                    float alpha) {
+    render_draw_filled_pill_aa(surface, center_x, center_y, LIBRARY_CRATE_SORT_PILL_WIDTH_PX,
+                               LIBRARY_CRATE_SORT_PILL_HEIGHT_PX,
+                               is_dark ? 0xFF12161Eu : 0xFFFFFFFFu,
+                               alpha * (is_dark ? 0.88f : 0.84f));
+    render_draw_stroked_pill_aa(surface, center_x, center_y, LIBRARY_CRATE_SORT_PILL_WIDTH_PX,
+                                LIBRARY_CRATE_SORT_PILL_HEIGHT_PX, 1.4f,
+                                highlighted_border ? palette->signal_highlight
+                                                   : palette->hairline_strong,
+                                alpha);
+
+    const char *label = resolve_sort_pill_label(mode);
+    float label_width = (float)font_atlas_measure_width(font_atlas_get(FONT_STYLE_MONO_9), label);
+    float glyph_width = 17.0f;
+    float gap = 5.0f;
+    float left_x = center_x - (glyph_width + gap + label_width) * 0.5f;
+    draw_sort_button_glyph(surface, left_x + glyph_width * 0.5f, center_y, mode,
+                           highlighted_border, palette, alpha);
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_9, label, left_x + glyph_width + gap,
+                           center_y + 0.5f, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE,
+                           highlighted_border ? palette->signal_highlight : palette->ink_primary,
+                           alpha);
 }
 
 static void draw_empty_state(const struct framebuffer_surface *surface,
@@ -1020,45 +1055,19 @@ static void draw_albums_crate_body(const struct framebuffer_surface *surface,
                                  controller->elapsed_seconds, palette->ink_secondary, text_alpha);
     }
 
-    /* Windowed 7-bar indicator strip */
-    struct library_crate_bars_window bars;
-    library_compute_windowed_crate_bars(view->item_count, view->scroll_position, &bars);
-    float total_bar_w = 0.0f;
-    float bar_widths[7];
-    for (uint32_t slot = 0u; slot < bars.window_count; slot++) {
-        uint32_t idx = bars.start_index + slot;
-        float focus = render_clamp_f32(1.0f - fabsf(view->scroll_position - (float)idx), 0.0f, 1.0f);
-        bar_widths[slot] = render_lerp_f32(6.0f, 18.0f, render_ease_in_out_cubic(focus));
-        total_bar_w += bar_widths[slot] + (slot > 0u ? 6.0f : 0.0f);
-    }
-    float bx = (float)SCREEN_CENTER_X - total_bar_w * 0.5f;
-    for (uint32_t slot = 0u; slot < bars.window_count; slot++) {
-        uint32_t idx = bars.start_index + slot;
-        float focus = render_clamp_f32(1.0f - fabsf(view->scroll_position - (float)idx), 0.0f, 1.0f);
-        render_draw_filled_rect_alpha(
-            surface, bx, 292.0f + bottom_dy, bar_widths[slot], 5.0f,
-            focus > 0.5f ? palette->signal_highlight : palette->hairline_strong,
-            bottom_alpha * render_lerp_f32(0.55f, 1.0f, focus));
-        bx += bar_widths[slot] + 6.0f;
-    }
+    char counter_text[32];
+    snprintf(counter_text, sizeof(counter_text), "%02u / %02u",
+             view->item_count > 0u ? (unsigned)(focused + 1) : 0u, (unsigned)view->item_count);
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_9, counter_text, (float)SCREEN_CENTER_X,
+                           294.0f + bottom_dy, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                           palette->ink_secondary, bottom_alpha);
 
     enum library_sort_mode album_sort = library_controller_effective_sort_mode(controller, view);
     float sort_bob = sinf(controller->elapsed_seconds * 2.4f + 1.2f) * 1.1f;
-    float note_bob = sinf(controller->elapsed_seconds * 2.4f) * 1.1f;
-    draw_floating_circle_button(surface, LIBRARY_CRATE_SORT_BTN_X,
-                                LIBRARY_CRATE_SORT_BTN_Y + sort_bob + bottom_dy,
-                                album_sort != LIBRARY_SORT_ALPHABETICAL, palette, is_dark,
-                                bottom_alpha);
-    draw_sort_button_glyph(surface, LIBRARY_CRATE_SORT_BTN_X,
-                           LIBRARY_CRATE_SORT_BTN_Y + sort_bob + bottom_dy, album_sort,
-                           album_sort != LIBRARY_SORT_ALPHABETICAL, palette, bottom_alpha);
-
-    draw_floating_circle_button(surface, LIBRARY_CRATE_NOTE_BTN_X,
-                                LIBRARY_CRATE_NOTE_BTN_Y + note_bob + bottom_dy, true, palette,
-                                is_dark, bottom_alpha);
-    draw_note_button_glyph(surface, LIBRARY_CRATE_NOTE_BTN_X,
-                           LIBRARY_CRATE_NOTE_BTN_Y + note_bob + bottom_dy,
-                           palette->signal_highlight, bottom_alpha);
+    draw_floating_sort_pill(surface, LIBRARY_CRATE_SORT_BTN_X,
+                            LIBRARY_CRATE_SORT_BTN_Y + sort_bob + bottom_dy, album_sort,
+                            album_sort != LIBRARY_SORT_ALPHABETICAL, palette, is_dark,
+                            bottom_alpha);
 }
 
 static void draw_overlays(const struct framebuffer_surface *surface,
@@ -1136,12 +1145,18 @@ static void draw_overlays(const struct framebuffer_surface *surface,
                                has_hovered ? palette->signal_highlight : palette->ink_primary,
                                progress);
 
-        draw_floating_circle_button(surface, controller->sort_wheel_anchor_x,
-                                    controller->sort_wheel_anchor_y, true, palette, is_dark,
-                                    progress);
-        draw_sort_button_glyph(surface, controller->sort_wheel_anchor_x,
-                               controller->sort_wheel_anchor_y, current_mode, true, palette,
-                               progress);
+        if (current_view != NULL && current_view->kind == LIB_VIEW_ALBUMS) {
+            draw_floating_sort_pill(surface, controller->sort_wheel_anchor_x,
+                                    controller->sort_wheel_anchor_y, current_mode, true, palette,
+                                    is_dark, progress);
+        } else {
+            draw_floating_circle_button(surface, controller->sort_wheel_anchor_x,
+                                        controller->sort_wheel_anchor_y, true, palette, is_dark,
+                                        progress);
+            draw_sort_button_glyph(surface, controller->sort_wheel_anchor_x,
+                                   controller->sort_wheel_anchor_y, current_mode, true, palette,
+                                   progress);
+        }
     }
 
     /* 2. Sort Toast */
@@ -1432,16 +1447,7 @@ void render_library_hub_transition_layer(const struct framebuffer_surface *surfa
                            : 0.0f;
     draw_library_perspective_floor(surface, palette, is_dark, scroll_pos, floor_alpha);
 
-    char sub[64];
-    uint32_t track_count = (controller != NULL) ? controller->counts.tracks : 0u;
-    if (track_count > 0u) {
-        char num[16];
-        format_comma_u32(track_count, num, sizeof(num));
-        snprintf(sub, sizeof(sub), "2-UP CRYSTAL HUB \xC2\xB7 %s TRACKS", num);
-    } else {
-        snprintf(sub, sizeof(sub), "0 TRACKS \xC2\xB7 EMPTY COLLECTION");
-    }
-    draw_standard_header(surface, "Library", sub, header_drift, palette, header_ease);
+    draw_standard_header(surface, "Library", "", header_drift, palette, header_ease);
 
     if (controller != NULL) {
         draw_hub_tiles(surface, controller, scroll_pos, controller->elapsed_seconds, tile_alpha,
@@ -1510,10 +1516,7 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
         float crate_hdr_alpha = render_ease_out_cubic(render_normalize_range(f, 0.44f, 0.92f));
         float part_factor = render_ease_in_out_cubic(render_normalize_range(f, 0.0f, 0.44f));
 
-        char sub[64];
-        uint32_t track_count = controller->counts.tracks;
-        snprintf(sub, sizeof(sub), "2-UP CRYSTAL HUB \xC2\xB7 %u TRACKS", (unsigned)track_count);
-        draw_standard_header(surface, "Library", sub, -10.0f * f, palette, hub_hdr_alpha);
+        draw_standard_header(surface, "Library", "", -10.0f * f, palette, hub_hdr_alpha);
         draw_standard_header(surface, view->title, view->subtitle,
                              (1.0f - render_ease_out_expo(render_normalize_range(f, 0.44f, 0.92f))) *
                                  10.0f,
@@ -1538,16 +1541,7 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
             draw_segmented_header(surface, view->title, blend, palette, is_dark, 1.0f);
             body_alpha *= render_ease_out_cubic(tab_fade);
         } else if (view->kind == LIB_VIEW_HUB) {
-            char sub[64];
-            uint32_t track_count = controller->counts.tracks;
-            if (track_count > 0u) {
-                char num[16];
-                format_comma_u32(track_count, num, sizeof(num));
-                snprintf(sub, sizeof(sub), "2-UP CRYSTAL HUB \xC2\xB7 %s TRACKS", num);
-            } else {
-                snprintf(sub, sizeof(sub), "0 TRACKS \xC2\xB7 EMPTY COLLECTION");
-            }
-            draw_standard_header(surface, "Library", sub, 0.0f, palette, 1.0f);
+            draw_standard_header(surface, "Library", "", 0.0f, palette, 1.0f);
         } else {
             draw_standard_header(surface, view->title, view->subtitle, 0.0f, palette, 1.0f);
         }

@@ -48,10 +48,16 @@
 #define LIBRARY_ARTIST_TOGGLE_HIT_HALF_W 78.0f
 #define LIBRARY_ARTIST_HEADER_DIVIDER_Y 79.0f
 
-#define LIBRARY_CRATE_SORT_BTN_X 152.0f
+#define LIBRARY_CRATE_SORT_BTN_X 180.0f
 #define LIBRARY_CRATE_SORT_BTN_Y 325.0f
-#define LIBRARY_CRATE_NOTE_BTN_X 208.0f
-#define LIBRARY_CRATE_NOTE_BTN_Y 325.0f
+#define LIBRARY_CRATE_SORT_PILL_WIDTH_PX 90.0f
+#define LIBRARY_CRATE_SORT_PILL_HEIGHT_PX 34.0f
+#define LIBRARY_CRATE_SORT_PILL_HIT_HALF_W 50.0f
+#define LIBRARY_CRATE_SORT_PILL_HIT_HALF_H 22.0f
+#define LIBRARY_CRATE_SONGS_SWIPE_COMMIT_PX 38.0f
+#define LIBRARY_ALBUM_TRACKS_HEADER_MAX_Y 100
+#define LIBRARY_ALBUM_TRACKS_HEADER_DISMISS_PX 40.0f
+#define LIBRARY_ALBUM_TRACKS_LIST_DISMISS_PX 68.0f
 #define LIBRARY_ARTISTS_SORT_BTN_X 180.0f
 #define LIBRARY_ARTISTS_SORT_BTN_Y 325.0f
 #define LIBRARY_BOTTOM_BTN_RADIUS_PX 17.0f
@@ -115,7 +121,9 @@ enum library_pointer_mode {
     LIB_PTR_LETTER_SEARCH = 5,
     LIB_PTR_BACK_SWIPE = 6,
     LIB_PTR_PLAYLIST_HOLD = 7,
-    LIB_PTR_SORT_WHEEL = 8
+    LIB_PTR_SORT_WHEEL = 8,
+    LIB_PTR_CRATE_SWIPE_UP = 9,
+    LIB_PTR_ALBUM_TRACKS_HEADER = 10
 };
 
 enum library_bloom_direction {
@@ -157,12 +165,6 @@ struct library_curved_row_layout {
     float alpha;
     float preview_weight;
     bool is_preview;
-};
-
-struct library_crate_bars_window {
-    uint32_t start_index;
-    uint32_t window_count;
-    uint32_t total_count;
 };
 
 struct library_sort_wheel_slot {
@@ -345,8 +347,6 @@ void library_compute_curved_row_layout(uint32_t row_index, float scroll_position
                                        struct library_curved_row_layout *layout_out);
 int32_t library_resolve_rim_slice_index(float angle_radians);
 uint32_t library_shortest_slice_distance(uint32_t first_slice, uint32_t second_slice);
-void library_compute_windowed_crate_bars(uint32_t total_count, float scroll_position,
-                                         struct library_crate_bars_window *window_out);
 uint32_t library_compute_sort_wheel_slots_for_view(float anchor_x, float anchor_y,
                                                    bool exclude_liked_first,
                                                    struct library_sort_wheel_slot *slots_out);
