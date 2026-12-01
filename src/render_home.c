@@ -293,11 +293,11 @@ static void draw_alive_cube_icon(const struct framebuffer_surface *surface,
                                                              layout->center_y);
                 struct point_3d p1 = render_project_point_3d(r1.x, r1.y, r1.z, layout->center_x,
                                                              layout->center_y);
-                float stroke_w = 3.0f * cube_scale;
-                if (stroke_w < 1.8f) {
-                    stroke_w = 1.8f;
+                float stroke_width = 3.0f * cube_scale;
+                if (stroke_width < 1.8f) {
+                    stroke_width = 1.8f;
                 }
-                render_draw_line_aa(surface, p0.x, p0.y, p1.x, p1.y, stroke_w, accent_color,
+                render_draw_line_aa(surface, p0.x, p0.y, p1.x, p1.y, stroke_width, accent_color,
                                     icon_alpha);
             }
             return;
@@ -330,10 +330,11 @@ static void draw_alive_cube_icon(const struct framebuffer_surface *surface,
                     ? library_cover_cache_lookup_or_load_disk(library->cover_cache,
                                                               library->active_album_uid)
                     : NULL;
-            if (cover_pixels != NULL && scale_x > 0.70f) {
-                render_blit_rgb565_circle_rotated(
+            if (cover_pixels != NULL) {
+                render_blit_rgb565_ellipse_rotated(
                     surface, cover_pixels, LIBRARY_COVER_SIZE_PX, LIBRARY_COVER_SIZE_PX,
                     layout->center_x, disc_center_y, disc_radius * scale_x,
+                    disc_radius * scale_y, layout->angle_z * 0.6f,
                     snapshot->vinyl_rotation_radians, icon_alpha);
             } else {
                 draw_geometric_vinyl_disc(surface, layout->center_x, disc_center_y, disc_radius,
@@ -346,8 +347,8 @@ static void draw_alive_cube_icon(const struct framebuffer_surface *surface,
         if (cube_scale > 0.45f) {
             float bar_width = 4.2f * cube_scale;
             float bar_gap = 4.5f * cube_scale;
-            float total_w = 4.0f * bar_width + 3.0f * bar_gap;
-            float start_x = layout->center_x - total_w * 0.5f;
+            float total_width = 4.0f * bar_width + 3.0f * bar_gap;
+            float start_x = layout->center_x - total_width * 0.5f;
             float baseline_y = layout->center_y + layout->half_size * 0.72f;
             for (uint32_t bar_index = 0u; bar_index < 4u; bar_index++) {
                 float wave = 0.28f;
@@ -800,6 +801,56 @@ static void draw_glass_app_cube(const struct framebuffer_surface *surface,
     }
 }
 
+static void draw_status_battery_icon(const struct framebuffer_surface *surface, float left_x,
+                                     float center_y, bool battery_valid, uint8_t battery_percent,
+                                     const struct appearance_palette *palette, bool is_dark,
+                                     float alpha) {
+    float body_width = 20.0f;
+    float body_height = 11.0f;
+    float chamfer = 2.0f;
+    float terminal_width = 2.0f;
+    float terminal_height = 5.0f;
+
+    uint32_t icon_color = palette->ink_primary;
+    float icon_alpha = alpha;
+    if (!battery_valid) {
+        icon_color = palette->hairline_strong;
+        icon_alpha = alpha * 0.65f;
+    } else if (battery_percent <= BATTERY_CRITICAL_PERCENT) {
+        icon_color = palette->signal_alert;
+    } else if (battery_percent <= BATTERY_LOW_PERCENT) {
+        icon_color = is_dark ? 0xFFFF8C1Au : 0xFFE86A14u;
+    }
+
+    uint32_t filled_bars = 0u;
+    if (battery_valid && battery_percent > 0u) {
+        if (battery_percent <= 25u) {
+            filled_bars = 1u;
+        } else if (battery_percent <= 50u) {
+            filled_bars = 2u;
+        } else if (battery_percent <= 75u) {
+            filled_bars = 3u;
+        } else {
+            filled_bars = BATTERY_SEGMENT_COUNT;
+        }
+    }
+
+    render_draw_chamfer_plate_stroked_aa(surface, left_x, center_y - body_height * 0.5f,
+                                         body_width, body_height, chamfer, 1.2f, icon_color,
+                                         icon_alpha);
+    render_draw_filled_rect_alpha(surface, left_x + 20.5f, center_y - 2.5f, terminal_width,
+                                  terminal_height, icon_color, icon_alpha);
+
+    float bar_gap = 1.0f;
+    float bar_width = 3.0f;
+    float bar_height = 6.0f;
+    for (uint32_t bar_index = 0u; bar_index < filled_bars; bar_index++) {
+        float bar_x = left_x + 2.5f + (float)bar_index * (bar_width + bar_gap);
+        render_draw_filled_rect_alpha(surface, bar_x, center_y - 3.0f, bar_width, bar_height,
+                                      icon_color, icon_alpha);
+    }
+}
+
 static void draw_home_stage(const struct framebuffer_surface *surface,
                             const struct home_render_snapshot *snapshot,
                             const struct appearance_palette *palette, bool is_dark,
@@ -867,29 +918,21 @@ static void draw_home_stage(const struct framebuffer_surface *surface,
 
     /* Top status beacon */
     char beacon_text[48];
-    char battery_text[12];
-    if (snapshot->telemetry.battery_valid) {
-        snprintf(battery_text, sizeof(battery_text), "%u%%",
-                 (unsigned)snapshot->telemetry.battery_percent);
-    } else {
-        snprintf(battery_text, sizeof(battery_text), "--%%");
-    }
-
     enum home_playback_mode mode = snapshot->telemetry.playback_mode;
     if (mode == HOME_PLAYBACK_STORAGE) {
-        snprintf(beacon_text, sizeof(beacon_text), "USB MODE \xC2\xB7 BAT %s", battery_text);
+        snprintf(beacon_text, sizeof(beacon_text), "USB MODE \xC2\xB7");
     } else {
         const char *state_label =
             (mode == HOME_PLAYBACK_PLAYING)
                 ? "PLAY"
                 : ((mode == HOME_PLAYBACK_PAUSED) ? "PAUSE" : "IDLE");
-        snprintf(beacon_text, sizeof(beacon_text), "%s \xC2\xB7 VOL %u \xC2\xB7 %s", state_label,
-                 (unsigned)snapshot->telemetry.volume_percent, battery_text);
+        snprintf(beacon_text, sizeof(beacon_text), "%s \xC2\xB7 VOL %u \xC2\xB7", state_label,
+                 (unsigned)snapshot->telemetry.volume_percent);
     }
 
     const struct bitmap_font *beacon_font = font_atlas_get(FONT_STYLE_MONO_10);
     int32_t text_width = font_atlas_measure_width(beacon_font, beacon_text);
-    float total_beacon_width = 5.0f + 6.0f + (float)text_width;
+    float total_beacon_width = 5.0f + 6.0f + (float)text_width + 6.0f + 22.5f;
     float dot_x = (float)SCREEN_CENTER_X - total_beacon_width * 0.5f;
     uint32_t dot_color =
         (mode == HOME_PLAYBACK_IDLE) ? palette->hairline_strong : palette->signal_highlight;
@@ -897,6 +940,9 @@ static void draw_home_stage(const struct framebuffer_surface *surface,
     render_draw_text_alpha(surface, FONT_STYLE_MONO_10, beacon_text, dot_x + 11.0f, 49.0f,
                            TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, palette->ink_secondary,
                            chrome_alpha);
+    float battery_left_x = dot_x + 11.0f + (float)text_width + 6.0f;
+    draw_status_battery_icon(surface, battery_left_x, 49.0f, snapshot->telemetry.battery_valid,
+                             snapshot->telemetry.battery_percent, palette, is_dark, chrome_alpha);
 }
 
 static void draw_home_bottom_chord(const struct framebuffer_surface *surface,
@@ -1084,25 +1130,10 @@ static void draw_now_playing_shell(const struct framebuffer_surface *surface,
         return;
     }
 
-    /* Full-bleed spinning geometric vinyl + outer-edge progress ring */
+    /* Full-bleed spinning geometric vinyl */
     draw_geometric_vinyl_disc(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 180.0f,
                               1.0f, 1.0f, 0.0f, snapshot->vinyl_rotation_radians, palette, is_dark,
                               true, 1.0f);
-
-    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 178.5f, 1.6f, 0.0f,
-                       FULL_CIRCLE_RADIANS, palette->ink_primary, 0.20f);
-    if (snapshot->telemetry.duration_ms > 0u) {
-        float ratio =
-            render_clamp_f32((float)snapshot->telemetry.elapsed_ms /
-                                 (float)snapshot->telemetry.duration_ms,
-                             0.0f, 1.0f);
-        if (ratio > 0.002f) {
-            render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 178.5f,
-                               2.2f, TOP_ANGLE_RADIANS,
-                               TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS * ratio,
-                               palette->signal_highlight, 1.0f);
-        }
-    }
 }
 
 static void draw_library_shell_layer(const struct framebuffer_surface *surface,
@@ -1347,9 +1378,9 @@ void render_draw_home_with_library_frame(const struct framebuffer_surface *surfa
         float zoom_ease = render_ease_in_out_cubic(snapshot->launch_progress);
         float start_radius = 45.0f * 0.64f;
         float start_y = 148.0f - 45.0f * 0.08f;
-        float disc_cx = (float)SCREEN_CENTER_X;
-        float disc_cy = render_lerp_f32(start_y, (float)SCREEN_CENTER_Y, zoom_ease);
-        float disc_r = render_lerp_f32(start_radius, 180.0f, zoom_ease);
+        float disc_center_x = (float)SCREEN_CENTER_X;
+        float disc_center_y = render_lerp_f32(start_y, (float)SCREEN_CENTER_Y, zoom_ease);
+        float disc_radius = render_lerp_f32(start_radius, 180.0f, zoom_ease);
         const uint16_t *cover_pixels =
             (library != NULL && library->has_active_track && library->active_album_uid != 0ull &&
              library->cover_cache != NULL)
@@ -1358,31 +1389,12 @@ void render_draw_home_with_library_frame(const struct framebuffer_surface *surfa
                 : NULL;
         if (cover_pixels != NULL) {
             render_blit_rgb565_circle_rotated(surface, cover_pixels, LIBRARY_COVER_SIZE_PX,
-                                              LIBRARY_COVER_SIZE_PX, disc_cx, disc_cy, disc_r,
-                                              snapshot->vinyl_rotation_radians, 1.0f);
+                                              LIBRARY_COVER_SIZE_PX, disc_center_x, disc_center_y,
+                                              disc_radius, snapshot->vinyl_rotation_radians, 1.0f);
         } else {
-            draw_geometric_vinyl_disc(surface, disc_cx, disc_cy, disc_r, 1.0f, 1.0f, 0.0f,
-                                      snapshot->vinyl_rotation_radians, palette, is_dark, true,
-                                      1.0f);
-        }
-
-        float ring_alpha =
-            render_ease_out_cubic(render_normalize_range(snapshot->launch_progress, 0.72f, 1.0f));
-        if (ring_alpha > ALPHA_VISIBILITY_THRESHOLD) {
-            render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 178.5f,
-                               1.6f, 0.0f, FULL_CIRCLE_RADIANS, palette->ink_primary,
-                               ring_alpha * 0.20f);
-            if (snapshot->telemetry.duration_ms > 0u) {
-                float ratio = render_clamp_f32(
-                    (float)snapshot->telemetry.elapsed_ms / (float)snapshot->telemetry.duration_ms,
-                    0.0f, 1.0f);
-                if (ratio > 0.002f) {
-                    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y,
-                                       178.5f, 2.2f, TOP_ANGLE_RADIANS,
-                                       TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS * ratio,
-                                       palette->signal_highlight, ring_alpha);
-                }
-            }
+            draw_geometric_vinyl_disc(surface, disc_center_x, disc_center_y, disc_radius, 1.0f,
+                                      1.0f, 0.0f, snapshot->vinyl_rotation_radians, palette,
+                                      is_dark, true, 1.0f);
         }
     }
 
