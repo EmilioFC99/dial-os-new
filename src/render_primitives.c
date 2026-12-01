@@ -533,6 +533,148 @@ void render_draw_filled_circle_aa(const struct framebuffer_surface *surface, flo
     }
 }
 
+static float pill_sdf_distance(float offset_x, float offset_y, float half_straight) {
+    float clamped_x = render_clamp_f32(offset_x, -half_straight, half_straight);
+    float delta_x = offset_x - clamped_x;
+    return sqrtf(delta_x * delta_x + offset_y * offset_y);
+}
+
+void render_draw_filled_pill_aa(const struct framebuffer_surface *surface, float center_x,
+                                float center_y, float width, float height, uint32_t color,
+                                float alpha) {
+    if (surface == NULL || surface->pixels == NULL || alpha <= ALPHA_VISIBILITY_THRESHOLD ||
+        width <= 0.0f || height <= 0.0f) {
+        return;
+    }
+    if (width <= height) {
+        render_draw_filled_circle_aa(surface, center_x, center_y, width * 0.5f, color, alpha);
+        return;
+    }
+
+    float radius = height * 0.5f;
+    float half_straight = (width - height) * 0.5f;
+    float outer_reach = radius + 0.5f;
+    float outer_sq = outer_reach * outer_reach;
+    float inner_reach = radius - 0.5f;
+    float inner_sq = inner_reach > 0.0f ? (inner_reach * inner_reach) : 0.0f;
+    uint8_t alpha_u8 = alpha_to_u8(alpha);
+
+    int32_t min_y = clamp_pixel_y(center_y - outer_reach - 1.0f);
+    int32_t max_y = clamp_pixel_y(center_y + outer_reach + 1.0f);
+
+    for (int32_t pixel_y = min_y; pixel_y <= max_y; pixel_y++) {
+        float offset_y = (float)pixel_y - center_y;
+        float rem_outer = outer_sq - offset_y * offset_y;
+        if (rem_outer <= 0.0f) {
+            continue;
+        }
+        float outer_dx = sqrtf(rem_outer);
+        int32_t row_min_x = clamp_pixel_x(center_x - half_straight - outer_dx - 0.5f);
+        int32_t row_max_x = clamp_pixel_x(center_x + half_straight + outer_dx + 0.5f);
+
+        int32_t solid_min_x = row_max_x + 1;
+        int32_t solid_max_x = row_min_x - 1;
+        float rem_inner = inner_sq - offset_y * offset_y;
+        if (inner_reach > 0.0f && rem_inner > 0.0f) {
+            float inner_dx = sqrtf(rem_inner);
+            solid_min_x = (int32_t)ceilf(center_x - half_straight - inner_dx);
+            solid_max_x = (int32_t)floorf(center_x + half_straight + inner_dx);
+            if (solid_min_x < row_min_x) {
+                solid_min_x = row_min_x;
+            }
+            if (solid_max_x > row_max_x) {
+                solid_max_x = row_max_x;
+            }
+        }
+
+        if (solid_min_x <= solid_max_x) {
+            for (int32_t pixel_x = row_min_x; pixel_x < solid_min_x; pixel_x++) {
+                float dist = pill_sdf_distance((float)pixel_x - center_x, offset_y, half_straight);
+                float coverage = render_clamp_f32(outer_reach - dist, 0.0f, 1.0f);
+                if (coverage > 0.0f) {
+                    render_blend_pixel(surface, pixel_x, pixel_y, color,
+                                       alpha_to_u8(alpha * coverage));
+                }
+            }
+            blend_horizontal_span(surface, pixel_y, solid_min_x, solid_max_x, color, alpha_u8);
+            for (int32_t pixel_x = solid_max_x + 1; pixel_x <= row_max_x; pixel_x++) {
+                float dist = pill_sdf_distance((float)pixel_x - center_x, offset_y, half_straight);
+                float coverage = render_clamp_f32(outer_reach - dist, 0.0f, 1.0f);
+                if (coverage > 0.0f) {
+                    render_blend_pixel(surface, pixel_x, pixel_y, color,
+                                       alpha_to_u8(alpha * coverage));
+                }
+            }
+        } else {
+            for (int32_t pixel_x = row_min_x; pixel_x <= row_max_x; pixel_x++) {
+                float dist = pill_sdf_distance((float)pixel_x - center_x, offset_y, half_straight);
+                float coverage = render_clamp_f32(outer_reach - dist, 0.0f, 1.0f);
+                if (coverage > 0.0f) {
+                    render_blend_pixel(surface, pixel_x, pixel_y, color,
+                                       alpha_to_u8(alpha * coverage));
+                }
+            }
+        }
+    }
+}
+
+void render_draw_stroked_pill_aa(const struct framebuffer_surface *surface, float center_x,
+                                 float center_y, float width, float height, float line_width,
+                                 uint32_t color, float alpha) {
+    if (surface == NULL || surface->pixels == NULL || alpha <= ALPHA_VISIBILITY_THRESHOLD ||
+        width <= 0.0f || height <= 0.0f || line_width <= 0.0f) {
+        return;
+    }
+    if (width <= height) {
+        render_draw_arc_aa(surface, center_x, center_y, width * 0.5f, line_width, 0.0f,
+                           FULL_CIRCLE_RADIANS, color, alpha);
+        return;
+    }
+
+    float radius = height * 0.5f;
+    float half_straight = (width - height) * 0.5f;
+    float half_width = line_width * 0.5f;
+    float outer_reach = radius + half_width + 1.0f;
+    float outer_sq = outer_reach * outer_reach;
+    float inner_hole = radius - half_width - 1.0f;
+    float inner_hole_sq = inner_hole > 0.0f ? (inner_hole * inner_hole) : 0.0f;
+
+    int32_t min_y = clamp_pixel_y(center_y - outer_reach);
+    int32_t max_y = clamp_pixel_y(center_y + outer_reach);
+
+    for (int32_t pixel_y = min_y; pixel_y <= max_y; pixel_y++) {
+        float offset_y = (float)pixel_y - center_y;
+        float rem_outer = outer_sq - offset_y * offset_y;
+        if (rem_outer <= 0.0f) {
+            continue;
+        }
+        float outer_dx = sqrtf(rem_outer);
+        int32_t row_min_x = clamp_pixel_x(center_x - half_straight - outer_dx);
+        int32_t row_max_x = clamp_pixel_x(center_x + half_straight + outer_dx);
+
+        int32_t hole_min_x = row_max_x + 1;
+        int32_t hole_max_x = row_min_x - 1;
+        float rem_hole = inner_hole_sq - offset_y * offset_y;
+        if (inner_hole > 0.0f && rem_hole > 0.0f) {
+            float hole_dx = sqrtf(rem_hole);
+            hole_min_x = (int32_t)ceilf(center_x - half_straight - hole_dx);
+            hole_max_x = (int32_t)floorf(center_x + half_straight + hole_dx);
+        }
+
+        for (int32_t pixel_x = row_min_x; pixel_x <= row_max_x; pixel_x++) {
+            if (pixel_x >= hole_min_x && pixel_x <= hole_max_x) {
+                pixel_x = hole_max_x;
+                continue;
+            }
+            float dist = pill_sdf_distance((float)pixel_x - center_x, offset_y, half_straight);
+            float coverage = render_clamp_f32(half_width + 0.5f - fabsf(dist - radius), 0.0f, 1.0f);
+            if (coverage > 0.0f) {
+                render_blend_pixel(surface, pixel_x, pixel_y, color, alpha_to_u8(alpha * coverage));
+            }
+        }
+    }
+}
+
 void render_draw_filled_rect_alpha(const struct framebuffer_surface *surface, float left_x,
                                    float top_y, float width, float height, uint32_t color,
                                    float alpha) {
@@ -2267,4 +2409,190 @@ void render_blit_rgb565_circle_rotated(const struct framebuffer_surface *surface
     render_blit_rgb565_circle_rotated_shaded(surface, source_pixels, source_width, source_height,
                                              center_x, center_y, radius, angle_radians, alpha,
                                              256u, 0u);
+}
+
+static bool solve_rotated_ellipse_row_bounds(float offset_y, float a00, float a01, float a10,
+                                             float a11, float center_x, int32_t *min_x_out,
+                                             int32_t *max_x_out) {
+    float quad_a = a00 * a00 + a10 * a10;
+    if (quad_a <= 1e-8f) {
+        return false;
+    }
+    float quad_b = 2.0f * (a00 * a01 + a10 * a11) * offset_y;
+    float quad_c = (a01 * a01 + a11 * a11) * offset_y * offset_y - 1.0f;
+    float discriminant = quad_b * quad_b - 4.0f * quad_a * quad_c;
+    if (discriminant <= 0.0f) {
+        return false;
+    }
+    float root = sqrtf(discriminant);
+    float inv_two_a = 0.5f / quad_a;
+    float dx_left = (-quad_b - root) * inv_two_a;
+    float dx_right = (-quad_b + root) * inv_two_a;
+    *min_x_out = (int32_t)ceilf(center_x + dx_left - 0.5f);
+    *max_x_out = (int32_t)floorf(center_x + dx_right - 0.5f);
+    return *min_x_out <= *max_x_out;
+}
+
+void render_blit_rgb565_ellipse_rotated(const struct framebuffer_surface *surface,
+                                        const uint16_t *source_pixels, uint32_t source_width,
+                                        uint32_t source_height, float center_x, float center_y,
+                                        float radius_x, float radius_y, float roll_radians,
+                                        float spin_radians, float alpha) {
+    if (surface == NULL || surface->pixels == NULL || source_pixels == NULL ||
+        source_width == 0u || source_height == 0u || radius_x <= 0.5f || radius_y <= 0.5f ||
+        alpha <= ALPHA_VISIBILITY_THRESHOLD) {
+        return;
+    }
+
+    float outer_rx = radius_x + 0.5f;
+    float outer_ry = radius_y + 0.5f;
+    float inner_rx = radius_x - 0.5f;
+    float inner_ry = radius_y - 0.5f;
+
+    float cos_roll = cosf(roll_radians);
+    float sin_roll = sinf(roll_radians);
+    float a00 = cos_roll / radius_x;
+    float a01 = sin_roll / radius_x;
+    float a10 = -sin_roll / radius_y;
+    float a11 = cos_roll / radius_y;
+
+    float out_a00 = cos_roll / outer_rx;
+    float out_a01 = sin_roll / outer_rx;
+    float out_a10 = -sin_roll / outer_ry;
+    float out_a11 = cos_roll / outer_ry;
+
+    bool has_inner = (inner_rx > 0.5f && inner_ry > 0.5f);
+    float in_a00 = has_inner ? (cos_roll / inner_rx) : 0.0f;
+    float in_a01 = has_inner ? (sin_roll / inner_rx) : 0.0f;
+    float in_a10 = has_inner ? (-sin_roll / inner_ry) : 0.0f;
+    float in_a11 = has_inner ? (cos_roll / inner_ry) : 0.0f;
+
+    float reach_y = hypotf(outer_rx * sin_roll, outer_ry * cos_roll);
+    int32_t min_y = clamp_pixel_y(center_y - reach_y - 1.0f);
+    int32_t max_y = clamp_pixel_y(center_y + reach_y + 1.0f);
+    if (min_y > max_y) {
+        return;
+    }
+
+    float cos_spin = cosf(spin_radians);
+    float sin_spin = sinf(spin_radians);
+    float half_w_fp = (float)source_width * 0.5f * 65536.0f;
+    float half_h_fp = (float)source_height * 0.5f * 65536.0f;
+    int32_t du_dx_fp = (int32_t)((a00 * cos_spin + a10 * sin_spin) * half_w_fp);
+    int32_t dv_dx_fp = (int32_t)((-a00 * sin_spin + a10 * cos_spin) * half_h_fp);
+
+    uint32_t alpha_256 = (uint32_t)(render_clamp_f32(alpha, 0.0f, 1.0f) * 256.0f + 0.5f);
+    bool opaque = (alpha_256 >= 255u);
+    int32_t max_sx = (int32_t)source_width - 1;
+    int32_t max_sy = (int32_t)source_height - 1;
+
+    for (int32_t pixel_y = min_y; pixel_y <= max_y; pixel_y++) {
+        float offset_y = (float)pixel_y + 0.5f - center_y;
+        int32_t row_start_x = 0;
+        int32_t row_end_x = -1;
+        if (!solve_rotated_ellipse_row_bounds(offset_y, out_a00, out_a01, out_a10, out_a11,
+                                              center_x, &row_start_x, &row_end_x)) {
+            continue;
+        }
+        if (row_start_x < 0) {
+            row_start_x = 0;
+        }
+        if (row_end_x >= (int32_t)SCREEN_WIDTH) {
+            row_end_x = (int32_t)SCREEN_WIDTH - 1;
+        }
+        if (row_start_x > row_end_x) {
+            continue;
+        }
+
+        int32_t inner_start_x = row_end_x + 1;
+        int32_t inner_end_x = row_start_x - 1;
+        if (has_inner &&
+            solve_rotated_ellipse_row_bounds(offset_y, in_a00, in_a01, in_a10, in_a11, center_x,
+                                             &inner_start_x, &inner_end_x)) {
+            if (inner_start_x < row_start_x) {
+                inner_start_x = row_start_x;
+            }
+            if (inner_end_x > row_end_x) {
+                inner_end_x = row_end_x;
+            }
+        } else {
+            inner_start_x = row_end_x + 1;
+            inner_end_x = row_start_x - 1;
+        }
+
+        float dx_start = (float)row_start_x + 0.5f - center_x;
+        float u_norm_start = a00 * dx_start + a01 * offset_y;
+        float v_norm_start = a10 * dx_start + a11 * offset_y;
+        int32_t u_fp = (int32_t)((u_norm_start * cos_spin + v_norm_start * sin_spin + 1.0f) *
+                                 half_w_fp);
+        int32_t v_fp = (int32_t)((-u_norm_start * sin_spin + v_norm_start * cos_spin + 1.0f) *
+                                 half_h_fp);
+
+        uint32_t mapped_y = SCREEN_COORDINATE_MAX - (uint32_t)pixel_y;
+        uint32_t *dest_ptr = surface->pixels + mapped_y * surface->stride_pixels +
+                             (SCREEN_COORDINATE_MAX - (uint32_t)row_start_x);
+
+        for (int32_t pixel_x = row_start_x; pixel_x <= row_end_x; pixel_x++) {
+            int32_t sx = u_fp >> 16;
+            int32_t sy = v_fp >> 16;
+            if (sx < 0) {
+                sx = 0;
+            } else if (sx > max_sx) {
+                sx = max_sx;
+            }
+            if (sy < 0) {
+                sy = 0;
+            } else if (sy > max_sy) {
+                sy = max_sy;
+            }
+            uint16_t raw565 = source_pixels[(uint32_t)sy * source_width + (uint32_t)sx];
+            uint32_t src_color = rgb565_to_xrgb8888(raw565);
+
+            if (pixel_x >= inner_start_x && pixel_x <= inner_end_x) {
+                if (opaque) {
+                    *dest_ptr = src_color;
+                } else {
+                    uint32_t dst_color = *dest_ptr;
+                    uint32_t inv_alpha = 256u - alpha_256;
+                    uint32_t rb = (((src_color & 0x00FF00FFu) * alpha_256 +
+                                    (dst_color & 0x00FF00FFu) * inv_alpha) >>
+                                   8u) &
+                                  0x00FF00FFu;
+                    uint32_t g = (((src_color & 0x0000FF00u) * alpha_256 +
+                                   (dst_color & 0x0000FF00u) * inv_alpha) >>
+                                  8u) &
+                                 0x0000FF00u;
+                    *dest_ptr = 0xFF000000u | rb | g;
+                }
+            } else {
+                float offset_x = (float)pixel_x + 0.5f - center_x;
+                float u_norm = a00 * offset_x + a01 * offset_y;
+                float v_norm = a10 * offset_x + a11 * offset_y;
+                float norm_sq = u_norm * u_norm + v_norm * v_norm;
+                float grad_x = a00 * u_norm + a10 * v_norm;
+                float grad_y = a01 * u_norm + a11 * v_norm;
+                float grad_len = sqrtf(grad_x * grad_x + grad_y * grad_y);
+                float signed_dist =
+                    grad_len > 1e-6f ? ((1.0f - sqrtf(norm_sq)) * sqrtf(norm_sq) / grad_len) : 0.0f;
+                float coverage = render_clamp_f32(signed_dist + 0.5f, 0.0f, 1.0f);
+                uint32_t cov_256 = (uint32_t)(alpha * coverage * 256.0f + 0.5f);
+                if (cov_256 > 0u) {
+                    uint32_t dst_color = *dest_ptr;
+                    uint32_t inv_alpha = 256u - cov_256;
+                    uint32_t rb = (((src_color & 0x00FF00FFu) * cov_256 +
+                                    (dst_color & 0x00FF00FFu) * inv_alpha) >>
+                                   8u) &
+                                  0x00FF00FFu;
+                    uint32_t g = (((src_color & 0x0000FF00u) * cov_256 +
+                                   (dst_color & 0x0000FF00u) * inv_alpha) >>
+                                  8u) &
+                                 0x0000FF00u;
+                    *dest_ptr = 0xFF000000u | rb | g;
+                }
+            }
+            dest_ptr--;
+            u_fp += du_dx_fp;
+            v_fp += dv_dx_fp;
+        }
+    }
 }

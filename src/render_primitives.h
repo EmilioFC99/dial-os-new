@@ -100,6 +100,12 @@ void render_draw_line_fast(const struct framebuffer_surface *surface, float star
 void render_draw_arc_aa(const struct framebuffer_surface *surface, float center_x, float center_y,
                         float radius, float line_width, float start_angle, float end_angle,
                         uint32_t color, float alpha);
+void render_draw_filled_pill_aa(const struct framebuffer_surface *surface, float center_x,
+                                float center_y, float width, float height, uint32_t color,
+                                float alpha);
+void render_draw_stroked_pill_aa(const struct framebuffer_surface *surface, float center_x,
+                                 float center_y, float width, float height, float line_width,
+                                 uint32_t color, float alpha);
 void render_draw_segmented_ring_aa(const struct framebuffer_surface *surface,
                                    const struct segmented_ring_params *params);
 void render_draw_filled_circle_aa(const struct framebuffer_surface *surface, float center_x,
@@ -230,5 +236,10 @@ void render_blit_rgb565_circle_rotated_shaded(const struct framebuffer_surface *
                                               float center_x, float center_y, float radius,
                                               float angle_radians, float alpha,
                                               uint32_t shade_256, uint32_t tint_xrgb);
+void render_blit_rgb565_ellipse_rotated(const struct framebuffer_surface *surface,
+                                        const uint16_t *source_pixels, uint32_t source_width,
+                                        uint32_t source_height, float center_x, float center_y,
+                                        float radius_x, float radius_y, float roll_radians,
+                                        float spin_radians, float alpha);
 
 #endif
