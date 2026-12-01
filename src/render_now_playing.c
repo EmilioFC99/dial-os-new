@@ -342,13 +342,19 @@ static void draw_lyrics_overlay(const struct framebuffer_surface *surface,
     }
 }
 
+static float compute_quick_actions_visible_alpha(const struct now_playing_controller *controller) {
+    return controller->quick_actions_progress *
+           (1.0f - fmaxf(controller->details_sheet_progress, controller->playlist_picker_progress));
+}
+
 static void draw_seek_and_edge_ring(const struct framebuffer_surface *surface,
                                     const struct now_playing_controller *controller,
                                     const struct appearance_palette *palette) {
     if (controller->engine == NULL || !controller->engine->has_active_track) {
         return;
     }
-    float ring_alpha = controller->open_transition_progress;
+    float ring_alpha =
+        compute_quick_actions_visible_alpha(controller) * controller->open_transition_progress;
     if (ring_alpha > ALPHA_VISIBILITY_THRESHOLD) {
         render_draw_arc_aa(surface, 180.0f, 180.0f, 178.5f, 1.6f, 0.0f, FULL_CIRCLE_RADIANS,
                            palette->ink_primary, ring_alpha * 0.20f);
@@ -427,7 +433,7 @@ static void draw_seek_and_edge_ring(const struct framebuffer_surface *surface,
 static void draw_quick_actions(const struct framebuffer_surface *surface,
                                const struct now_playing_controller *controller,
                                const struct appearance_palette *palette, bool is_dark) {
-    float alpha = controller->quick_actions_progress;
+    float alpha = compute_quick_actions_visible_alpha(controller);
     if (alpha <= ALPHA_VISIBILITY_THRESHOLD || controller->engine == NULL) {
         return;
     }
@@ -932,10 +938,6 @@ static void draw_queue_sheet(const struct framebuffer_surface *surface,
                                             TEXT_BASELINE_MIDDLE, &list_clip, palette->ink_secondary,
                                             row_alpha);
     }
-
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "SWIPE DOWN OR LEFT EDGE TO CLOSE", 180.0f,
-                           326.0f + y_off, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
-                           palette->ink_secondary, ease);
 }
 
 static void draw_volume_hud(const struct framebuffer_surface *surface,
@@ -948,27 +950,17 @@ static void draw_volume_hud(const struct framebuffer_surface *surface,
     uint8_t percent = home_normalize_volume_percent(controller->volume_level);
     bool high_output = (controller->volume_level > VOLUME_HIGH_OUTPUT_THRESHOLD);
     uint32_t hud_col = high_output ? palette->signal_alert : palette->signal_highlight;
-
-    /* Curved right-bezel track */
-    render_draw_arc_aa(surface, 180.0f, 180.0f, 166.0f, 7.0f, -0.48f, 0.48f, 0xFF060709u,
-                       0.65f * alpha);
-    render_draw_arc_aa(surface, 180.0f, 180.0f, 166.0f, 3.0f, -0.48f, 0.48f,
-                       palette->hairline_strong, 0.8f * alpha);
-    float limit_ang = 0.48f - 0.85f * 0.96f;
-    render_draw_line_aa(surface, 180.0f + cosf(limit_ang) * 161.0f,
-                        180.0f + sinf(limit_ang) * 161.0f, 180.0f + cosf(limit_ang) * 171.0f,
-                        180.0f + sinf(limit_ang) * 171.0f, 2.0f, palette->signal_alert, alpha);
     float ratio = (float)controller->volume_level / (float)VOLUME_HARD_MAX;
-    float knob_ang = 0.48f - ratio * 0.96f;
-    render_draw_arc_aa(surface, 180.0f, 180.0f, 166.0f, 3.5f, knob_ang, 0.48f, hud_col, alpha);
-    render_draw_filled_rect_alpha(surface, 180.0f + cosf(knob_ang) * 166.0f - 3.5f,
-                                  180.0f + sinf(knob_ang) * 166.0f - 3.5f, 7.0f, 7.0f, hud_col,
-                                  alpha);
 
     /* Centered circular medallion */
     render_draw_filled_circle_aa(surface, 180.0f, 180.0f, 58.0f, 0xFF0E1117u, 0.94f * alpha);
     render_draw_arc_aa(surface, 180.0f, 180.0f, 54.0f, 2.5f, 0.0f, FULL_CIRCLE_RADIANS,
                        0xFF232833u, alpha);
+    float high_output_ratio = (float)VOLUME_HIGH_OUTPUT_THRESHOLD / (float)VOLUME_HARD_MAX;
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 54.0f, 3.0f,
+                       TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS * high_output_ratio,
+                       TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS, palette->signal_alert,
+                       0.35f * alpha);
     if (ratio > 0.01f) {
         render_draw_arc_aa(surface, 180.0f, 180.0f, 54.0f, 3.2f, TOP_ANGLE_RADIANS,
                            TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS * ratio, hud_col, alpha);

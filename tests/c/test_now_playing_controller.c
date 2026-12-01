@@ -181,7 +181,7 @@ static void test_bezel_volume_swipe_and_audio_started_clock_sync(void) {
     now_playing_controller_handle_touch(&ctrl, &bez_move, &effects, &vol_changed, &action);
     TEST_ASSERT_TRUE(vol_changed);
     TEST_ASSERT_TRUE(ctrl.volume_hud_active);
-    TEST_ASSERT_TRUE(ctrl.volume_level >= 90u && ctrl.volume_level <= 94u);
+    TEST_ASSERT_TRUE(ctrl.volume_level >= 72u && ctrl.volume_level <= 76u);
     now_playing_controller_handle_touch(&ctrl, &bez_up, &effects, &vol_changed, &action);
 
     uint8_t prev_vol = ctrl.volume_level;
@@ -579,9 +579,163 @@ static void test_polar_touch_zones_disjoint_and_boundaries(void) {
     cleanup_ctrl_temp_dir(temp_directory);
 }
 
+static void step_controller_frames(struct now_playing_controller *controller, uint32_t frame_count,
+                                   struct playback_engine_effects *effects_out,
+                                   bool *volume_changed_out,
+                                   enum now_playing_action_kind *action_out) {
+    for (uint32_t frame_index = 0u; frame_index < frame_count; frame_index++) {
+        now_playing_controller_step(controller, 0.05f, effects_out, volume_changed_out,
+                                    action_out);
+    }
+}
+
+static void tap_controller_point(struct now_playing_controller *controller, int32_t point_x,
+                                 int32_t point_y, uint64_t timestamp_ms,
+                                 struct playback_engine_effects *effects_out,
+                                 bool *volume_changed_out,
+                                 enum now_playing_action_kind *action_out) {
+    struct touch_event touch_down = {TOUCH_EVENT_DOWN, point_x, point_y, timestamp_ms};
+    struct touch_event touch_up = {TOUCH_EVENT_UP, point_x, point_y, timestamp_ms + 20ull};
+    now_playing_controller_handle_touch(controller, &touch_down, effects_out, volume_changed_out,
+                                        action_out);
+    now_playing_controller_handle_touch(controller, &touch_up, effects_out, volume_changed_out,
+                                        action_out);
+}
+
+static void test_volume_180_arc_and_quick_actions_overlay_hiding(void) {
+    char temp_directory[128];
+    make_ctrl_temp_dir(temp_directory, sizeof(temp_directory));
+    struct library_db database;
+    TEST_ASSERT_TRUE(library_db_open(&database, temp_directory));
+
+    int64_t first_track_id = seed_ctrl_track(&database, "/m/1.flac", "Alpha", "Album A", 1u);
+    TEST_ASSERT_TRUE(library_db_recompute_aggregates(&database, NULL, 0u, NULL));
+    int64_t playlist_id = 0;
+    TEST_ASSERT_TRUE(library_db_ensure_default_playlist(&database, &playlist_id));
+
+    struct playback_engine engine;
+    playback_engine_initialize(&engine, &database);
+    struct playback_engine_effects effects;
+    struct library_db_collection all_collection = {LIBRARY_DB_COLLECTION_TRACKS_ALL, 0};
+    TEST_ASSERT_TRUE(playback_engine_launch_context(&engine, &all_collection, "All songs",
+                                                  first_track_id, false, false, &effects));
+
+    struct now_playing_controller controller;
+    now_playing_controller_initialize(&controller, &engine, &database, NULL);
+    now_playing_controller_enter(&controller, NP_RETURN_HOME, NP_OPEN_FROM_HOME, true, 0.0f, 0u);
+
+    bool volume_changed = false;
+    enum now_playing_action_kind action = NP_ACTION_NONE;
+
+    /* (a) 90-degree bezel drag sweeps 0 -> ~60 */
+    struct touch_event vol90_points[4] = {
+        {TOUCH_EVENT_DOWN, 330, 180, 100ull},
+        {TOUCH_EVENT_MOVE, 326, 140, 120ull},
+        {TOUCH_EVENT_MOVE, 286, 74, 140ull},
+        {TOUCH_EVENT_MOVE, 180, 30, 160ull},
+    };
+    for (uint32_t event_index = 0u; event_index < 4u; event_index++) {
+        now_playing_controller_handle_touch(&controller, &vol90_points[event_index], &effects,
+                                            &volume_changed, &action);
+    }
+    struct touch_event vol90_up = {TOUCH_EVENT_UP, 180, 30, 180ull};
+    now_playing_controller_handle_touch(&controller, &vol90_up, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.volume_level >= 58u && controller.volume_level <= 62u);
+
+    /* (a) 180-degree bezel drag sweeps 0 -> 120 */
+    now_playing_controller_enter(&controller, NP_RETURN_HOME, NP_OPEN_FROM_HOME, true, 0.0f, 0u);
+    struct touch_event vol180_points[6] = {
+        {TOUCH_EVENT_DOWN, 286, 286, 200ull},
+        {TOUCH_EVENT_MOVE, 294, 276, 220ull},
+        {TOUCH_EVENT_MOVE, 330, 180, 240ull},
+        {TOUCH_EVENT_MOVE, 286, 74, 260ull},
+        {TOUCH_EVENT_MOVE, 180, 30, 280ull},
+        {TOUCH_EVENT_MOVE, 74, 74, 300ull},
+    };
+    for (uint32_t event_index = 0u; event_index < 6u; event_index++) {
+        now_playing_controller_handle_touch(&controller, &vol180_points[event_index], &effects,
+                                            &volume_changed, &action);
+    }
+    struct touch_event vol180_up = {TOUCH_EVENT_UP, 74, 74, 320ull};
+    now_playing_controller_handle_touch(&controller, &vol180_up, &effects, &volume_changed,
+                                        &action);
+    TEST_ASSERT_EQ_U32(120u, controller.volume_level);
+
+    /* Open Quick Actions */
+    controller.quick_actions_open = true;
+    controller.quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress > 0.99f);
+
+    /* (b) Opening Info hides quick_actions_progress (~0) while keeping quick_actions_open == true */
+    tap_controller_point(&controller, 256, 238, 400ull, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.details_sheet_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_open);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress < 0.01f);
+    TEST_ASSERT_TRUE(controller.quick_actions_open);
+
+    /* Stepping back from Info restores quick_actions_progress (~1) & resets idle timer */
+    controller.quick_actions_idle_timer = 0.5f;
+    TEST_ASSERT_TRUE(now_playing_controller_step_back(&controller, &action));
+    TEST_ASSERT_FALSE(controller.details_sheet_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_idle_timer >=
+                     NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS - 0.01f);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress > 0.99f);
+
+    /* (c) Mix+ via step_back */
+    tap_controller_point(&controller, 104, 238, 500ull, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.playlist_picker_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_open);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress < 0.01f);
+    controller.quick_actions_idle_timer = 0.5f;
+    TEST_ASSERT_TRUE(now_playing_controller_step_back(&controller, &action));
+    TEST_ASSERT_FALSE(controller.playlist_picker_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_idle_timer >=
+                     NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS - 0.01f);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress > 0.99f);
+
+    /* (c) Mix+ via outside tap */
+    tap_controller_point(&controller, 104, 238, 600ull, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.playlist_picker_open);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress < 0.01f);
+    controller.quick_actions_idle_timer = 0.5f;
+    tap_controller_point(&controller, 30, 180, 650ull, &effects, &volume_changed, &action);
+    TEST_ASSERT_FALSE(controller.playlist_picker_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_idle_timer >=
+                     NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS - 0.01f);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress > 0.99f);
+
+    /* (c) Mix+ via playlist row toggle */
+    tap_controller_point(&controller, 104, 238, 700ull, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.playlist_picker_open);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress < 0.01f);
+    controller.quick_actions_idle_timer = 0.5f;
+    tap_controller_point(&controller, 180, 148, 750ull, &effects, &volume_changed, &action);
+    TEST_ASSERT_FALSE(controller.playlist_picker_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_open);
+    TEST_ASSERT_TRUE(controller.quick_actions_idle_timer >=
+                     NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS - 0.01f);
+    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
+    TEST_ASSERT_TRUE(controller.quick_actions_progress > 0.99f);
+
+    library_db_close(&database);
+    cleanup_ctrl_temp_dir(temp_directory);
+}
+
 void run_now_playing_controller_tests(void) {
     printf("Suite: now_playing_controller\n");
     RUN_TEST(test_tap_seek_volume_and_6_level_back_stack);
     RUN_TEST(test_bezel_volume_swipe_and_audio_started_clock_sync);
     RUN_TEST(test_polar_touch_zones_disjoint_and_boundaries);
+    RUN_TEST(test_volume_180_arc_and_quick_actions_overlay_hiding);
 }

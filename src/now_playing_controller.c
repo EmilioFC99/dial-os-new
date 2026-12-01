@@ -397,11 +397,13 @@ bool now_playing_controller_step_back(struct now_playing_controller *controller,
     }
     if (controller->playlist_picker_open) {
         controller->playlist_picker_open = false;
+        controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
         return true;
     }
     if (controller->details_sheet_open) {
         controller->details_sheet_open = false;
         controller->details_lyrics_banner_active = false;
+        controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
         return true;
     }
     if (controller->queue_sheet_open) {
@@ -577,9 +579,10 @@ void now_playing_controller_step(struct now_playing_controller *controller, floa
         controller->is_seeking ? 18.0f : 13.0f, delta_seconds);
 
     /* Overlay springs */
+    bool show_quick_actions = (controller->quick_actions_open && !controller->details_sheet_open &&
+                               !controller->playlist_picker_open);
     controller->quick_actions_progress = approach_f32(
-        controller->quick_actions_progress, controller->quick_actions_open ? 1.0f : 0.0f, 14.0f,
-        delta_seconds);
+        controller->quick_actions_progress, show_quick_actions ? 1.0f : 0.0f, 14.0f, delta_seconds);
     controller->playlist_picker_progress = approach_f32(
         controller->playlist_picker_progress, controller->playlist_picker_open ? 1.0f : 0.0f,
         15.0f, delta_seconds);
@@ -1154,6 +1157,7 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
             if (was_tap) {
                 if (event->x < 66 || event->x > 294 || event->y < 78 || event->y > 280) {
                     controller->playlist_picker_open = false;
+                    controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
                 } else if (row >= 0 && (uint32_t)row < controller->picker_count &&
                            controller->database != NULL && controller->engine != NULL &&
                            controller->engine->has_active_track) {
@@ -1171,6 +1175,7 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                                                             effects_out);
                     }
                     controller->playlist_picker_open = false;
+                    controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
                 }
             }
             return;
