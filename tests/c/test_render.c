@@ -480,6 +480,49 @@ static void test_library_2d_primitives_and_blits(void) {
     TEST_ASSERT_EQ_U32(dark->canvas, far_px);
     TEST_ASSERT_EQ_U32(canary_value, pixels[SCREEN_WIDTH]);
 
+    /* 6. Pill filled & stroked AA (nominal, boundary, fallback) */
+    render_fill_canvas(&surface, dark->canvas);
+    render_draw_filled_pill_aa(&surface, 180.0f, 180.0f, 90.0f, 34.0f, 0xFFFFFFFFu, 0.5f);
+    uint32_t pill_center = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                  render_map_coordinate_180(180u)];
+    uint32_t pill_left_cap = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                    render_map_coordinate_180(145u)];
+    uint32_t pill_outside = pixels[render_map_coordinate_180(155u) * stride_pixels +
+                                   render_map_coordinate_180(180u)];
+    TEST_ASSERT_EQ_U32(pill_center, pill_left_cap);
+    TEST_ASSERT_TRUE((pill_center & 0xFFu) >= 120u && (pill_center & 0xFFu) <= 136u);
+    TEST_ASSERT_EQ_U32(dark->canvas, pill_outside);
+
+    render_fill_canvas(&surface, dark->canvas);
+    render_draw_stroked_pill_aa(&surface, 180.0f, 180.0f, 90.0f, 34.0f, 1.5f,
+                                dark->signal_highlight, 1.0f);
+    uint32_t stroke_top = pixels[render_map_coordinate_180(163u) * stride_pixels +
+                                 render_map_coordinate_180(180u)];
+    uint32_t stroke_hollow = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                    render_map_coordinate_180(180u)];
+    TEST_ASSERT_EQ_U32(dark->signal_highlight, stroke_top);
+    TEST_ASSERT_EQ_U32(dark->canvas, stroke_hollow);
+    /* Zero-size fallback must not crash or draw */
+    render_draw_filled_pill_aa(&surface, 180.0f, 180.0f, 0.0f, 0.0f, 0xFFFFFFFFu, 1.0f);
+    render_draw_stroked_pill_aa(&surface, 180.0f, 180.0f, 90.0f, 34.0f, 0.0f, 0xFFFFFFFFu, 1.0f);
+
+    /* 7. RGB565 rotated elliptical blit (nominal aspect ratio, zero-radius fallback, canary) */
+    render_fill_canvas(&surface, dark->canvas);
+    render_blit_rgb565_ellipse_rotated(&surface, cover_pixels, 4u, 4u, 180.0f, 180.0f, 12.0f,
+                                       30.0f, 0.15f, 0.75f, 1.0f);
+    uint32_t ell_center = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                 render_map_coordinate_180(180u)];
+    uint32_t ell_vert = pixels[render_map_coordinate_180(202u) * stride_pixels +
+                               render_map_coordinate_180(180u)];
+    uint32_t ell_horiz_out = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                    render_map_coordinate_180(198u)];
+    TEST_ASSERT_EQ_U32(0xFFFF0000u, ell_center);
+    TEST_ASSERT_EQ_U32(0xFFFF0000u, ell_vert);
+    TEST_ASSERT_EQ_U32(dark->canvas, ell_horiz_out);
+    render_blit_rgb565_ellipse_rotated(&surface, cover_pixels, 4u, 4u, 180.0f, 180.0f, 0.0f,
+                                       30.0f, 0.0f, 0.0f, 1.0f);
+    TEST_ASSERT_EQ_U32(canary_value, pixels[SCREEN_WIDTH]);
+
     free(pixels);
 }
 
@@ -584,10 +627,12 @@ static void test_library_screens_dark_and_light_with_custom_stride(void) {
         ctrl.quick_actions_open = false;
         ctrl.quick_actions_progress = 0.0f;
 
-        /* Album Tracklist Crystal Overlay + Track Quick Actions */
-        struct touch_event nd = {TOUCH_EVENT_DOWN, 208, 325, 200ull};
-        struct touch_event nu = {TOUCH_EVENT_UP, 208, 325, 240ull};
+        /* Album Tracklist Crystal Overlay + Track Quick Actions via Swipe Up */
+        struct touch_event nd = {TOUCH_EVENT_DOWN, 180, 220, 200ull};
+        struct touch_event nm = {TOUCH_EVENT_MOVE, 180, 150, 220ull};
+        struct touch_event nu = {TOUCH_EVENT_UP, 180, 150, 240ull};
         library_controller_handle_touch(&ctrl, &nd, &action);
+        library_controller_handle_touch(&ctrl, &nm, &action);
         library_controller_handle_touch(&ctrl, &nu, &action);
         ctrl.transition_progress = 1.0f;
         render_draw_library_frame(&surface, &ctrl, mode, 0.0f);
@@ -752,6 +797,180 @@ static void test_now_playing_screens_dark_and_light_with_custom_stride(void) {
     free(pixels);
 }
 
+static void test_qol_visual_invariants(void) {
+    const uint32_t stride_pixels = 384u;
+    const uint32_t canary_value = 0xDEADBEEFu;
+    size_t buffer_pixels = (size_t)stride_pixels * SCREEN_HEIGHT;
+    uint32_t *pixels = malloc(buffer_pixels * sizeof(uint32_t));
+    TEST_ASSERT_TRUE(pixels != NULL);
+    for (size_t index = 0u; index < buffer_pixels; index++) {
+        pixels[index] = canary_value;
+    }
+    struct framebuffer_surface surface = {pixels, stride_pixels};
+
+    /* 1. Now Playing: outer progress arc ONLY in Quick Actions; Info/Mix+ hide Quick Actions;
+     * Queue removes bottom hint; Volume HUD removes right track and tints 85%+ zone */
+    struct playback_engine engine;
+    playback_engine_initialize(&engine, NULL);
+    engine.has_active_track = true;
+    engine.is_playing = true;
+    engine.duration_ms = 180000u;
+    engine.elapsed_ms = 90000u; /* 50% progress -> arc covers 3 o'clock (358, 180) */
+    snprintf(engine.active_track.title, sizeof(engine.active_track.title), "Track");
+    snprintf(engine.active_track.artist, sizeof(engine.active_track.artist), "Artist");
+    snprintf(engine.active_track.album, sizeof(engine.active_track.album), "Album");
+
+    struct now_playing_controller np;
+    now_playing_controller_initialize(&np, &engine, NULL, NULL);
+    now_playing_controller_enter(&np, NP_RETURN_HOME, NP_OPEN_FROM_HOME, true, 0.0f, 36u);
+    np.interpolated_elapsed_ms = 90000.0f;
+
+    const struct appearance_palette *dark = theme_get_palette(APPEARANCE_MODE_DARK);
+
+    /* Full Bleed: no outer progress arc at (358, 180) */
+    render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
+    uint32_t full_bleed_edge = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                      render_map_coordinate_180(358u)];
+    TEST_ASSERT_TRUE(full_bleed_edge != dark->signal_highlight);
+
+    /* Quick Actions open: outer progress arc visible at (358, 180) */
+    np.quick_actions_open = true;
+    np.quick_actions_progress = 1.0f;
+    render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
+    uint32_t qa_edge = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                              render_map_coordinate_180(358u)];
+    TEST_ASSERT_EQ_U32(dark->signal_highlight, qa_edge);
+
+    /* Info open: hides Quick Actions & outer progress arc */
+    np.details_sheet_open = true;
+    np.details_sheet_progress = 1.0f;
+    render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
+    uint32_t info_edge = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                render_map_coordinate_180(358u)];
+    TEST_ASSERT_TRUE(info_edge != dark->signal_highlight);
+    np.details_sheet_open = false;
+    np.details_sheet_progress = 0.0f;
+
+    /* Mix+ open: hides Quick Actions & outer progress arc */
+    np.playlist_picker_open = true;
+    np.playlist_picker_progress = 1.0f;
+    render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
+    uint32_t mix_edge = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                               render_map_coordinate_180(358u)];
+    TEST_ASSERT_TRUE(mix_edge != dark->signal_highlight);
+    np.playlist_picker_open = false;
+    np.playlist_picker_progress = 0.0f;
+    np.quick_actions_open = false;
+    np.quick_actions_progress = 0.0f;
+
+    /* Volume HUD: right-bezel track removed at (346, 180); 85%+ ring zone tinted red at 30% vol */
+    np.volume_hud_active = true;
+    np.volume_hud_alpha = 1.0f;
+    np.volume_level = 36u;
+    render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
+    uint32_t right_track_px = pixels[render_map_coordinate_180(180u) * stride_pixels +
+                                     render_map_coordinate_180(346u)];
+    TEST_ASSERT_EQ_U32(0xFF141820u, right_track_px);
+    uint32_t high_zone_px = pixels[render_map_coordinate_180(133u) * stride_pixels +
+                                   render_map_coordinate_180(154u)];
+    uint32_t hz_r = (high_zone_px >> 16u) & 0xFFu;
+    uint32_t hz_g = (high_zone_px >> 8u) & 0xFFu;
+    uint32_t hz_b = high_zone_px & 0xFFu;
+    TEST_ASSERT_TRUE(hz_r > hz_g && hz_r > hz_b);
+    np.volume_hud_active = false;
+    np.volume_hud_alpha = 0.0f;
+
+    /* Queue sheet: bottom hint text removed (y = 326 across x = 140..220 is uniform dimmed bg) */
+    np.queue_sheet_open = true;
+    np.queue_sheet_progress = 1.0f;
+    render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
+    uint32_t q_ref = pixels[render_map_coordinate_180(326u) * stride_pixels +
+                            render_map_coordinate_180(140u)];
+    for (uint32_t logical_x = 141u; logical_x <= 220u; logical_x++) {
+        uint32_t px = pixels[render_map_coordinate_180(326u) * stride_pixels +
+                             render_map_coordinate_180(logical_x)];
+        TEST_ASSERT_EQ_U32(q_ref, px);
+    }
+
+    /* 2. Home Menu: real album art stays visible at scroll=0.50f & battery icon colors */
+    struct library_cover_cache cover_cache;
+    library_cover_cache_initialize(&cover_cache, NULL);
+    cover_cache.slots[0].occupied = true;
+    cover_cache.slots[0].album_id = 42ull;
+    cover_cache.slots[0].last_used_tick = 1ull;
+    for (uint32_t idx = 0u; idx < LIBRARY_COVER_PIXEL_COUNT; idx++) {
+        cover_cache.slots[0].pixels[idx] = 0x07E0u; /* pure green */
+    }
+    struct library_controller lib;
+    library_controller_initialize(&lib, NULL, &cover_cache);
+    lib.has_active_track = true;
+    lib.active_album_uid = 42ull;
+
+    struct home_render_snapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.active_screen = ACTIVE_SCREEN_HOME;
+    snap.entry_progress = 1.0f;
+    snap.scroll_position = 0.50f;
+    snap.telemetry.playback_mode = HOME_PLAYBACK_PLAYING;
+    snap.telemetry.volume_percent = 50u;
+    snap.telemetry.battery_valid = true;
+
+    static const enum appearance_mode MODES[2] = {APPEARANCE_MODE_DARK, APPEARANCE_MODE_LIGHT};
+    for (uint32_t mode_idx = 0u; mode_idx < 2u; mode_idx++) {
+        enum appearance_mode mode = MODES[mode_idx];
+        const struct appearance_palette *palette = theme_get_palette(mode);
+        snap.appearance_mode = mode;
+        snap.telemetry.battery_percent = 80u;
+        render_draw_home_with_library_frame(&surface, &snap, &lib);
+
+        /* At scroll=0.50, Now Playing cube is centered around x=116, y=155; green cover must appear */
+        bool found_green_cover = false;
+        for (uint32_t ly = 120u; ly <= 185u && !found_green_cover; ly++) {
+            for (uint32_t lx = 90u; lx <= 142u; lx++) {
+                uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                     render_map_coordinate_180(lx)];
+                uint32_t r = (px >> 16u) & 0xFFu;
+                uint32_t g = (px >> 8u) & 0xFFu;
+                uint32_t b = px & 0xFFu;
+                if (g > 180u && r < 90u && b < 90u) {
+                    found_green_cover = true;
+                    break;
+                }
+            }
+        }
+        TEST_ASSERT_TRUE(found_green_cover);
+
+        /* Battery icon color checks in top beacon (y=44..55, x=190..265) */
+        uint8_t test_pcts[4] = {80u, 25u, 10u, 5u};
+        for (uint32_t b_idx = 0u; b_idx < 4u; b_idx++) {
+            snap.telemetry.battery_percent = test_pcts[b_idx];
+            render_draw_home_with_library_frame(&surface, &snap, &lib);
+            uint32_t expected_col =
+                (test_pcts[b_idx] <= 10u)
+                    ? palette->signal_alert
+                    : ((test_pcts[b_idx] <= 25u)
+                           ? (mode == APPEARANCE_MODE_DARK ? 0xFFFF8C1Au : 0xFFE86A14u)
+                           : palette->ink_primary);
+            bool found_bat_col = false;
+            for (uint32_t ly = 43u; ly <= 55u && !found_bat_col; ly++) {
+                for (uint32_t lx = 195u; lx <= 265u; lx++) {
+                    if (pixels[render_map_coordinate_180(ly) * stride_pixels +
+                               render_map_coordinate_180(lx)] == expected_col) {
+                        found_bat_col = true;
+                        break;
+                    }
+                }
+            }
+            TEST_ASSERT_TRUE(found_bat_col);
+        }
+    }
+
+    TEST_ASSERT_EQ_U32(canary_value, pixels[SCREEN_WIDTH]);
+    library_controller_destroy(&lib);
+    library_cover_cache_destroy(&cover_cache);
+    free(pixels);
+}
+
 void run_render_tests(void) {
     printf("Suite: render\n");
     RUN_TEST(test_coordinate_mapping_and_circles);
@@ -763,4 +982,5 @@ void run_render_tests(void) {
     RUN_TEST(test_library_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_span_optimized_rect_and_circle_parity);
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
+    RUN_TEST(test_qol_visual_invariants);
 }
