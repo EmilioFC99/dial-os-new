@@ -101,7 +101,7 @@ static void test_open_creates_schema(void) {
     TEST_ASSERT_EQ_STR("1", text);
     query_text(&database, "SELECT value FROM meta WHERE key = 'schema_version'", text,
                sizeof(text));
-    TEST_ASSERT_EQ_STR("1", text);
+    TEST_ASSERT_EQ_STR("2", text);
 
     struct library_db_counts counts;
     TEST_ASSERT_TRUE(library_db_read_counts(&database, &counts));
@@ -798,6 +798,111 @@ static void test_playback_queue_shuffle_reconcile_and_persistence(void) {
     remove_tree(work_directory);
 }
 
+static void test_playlist_crud_sort_and_m3u_customization(void) {
+    char work_directory[128];
+    make_work_directory(work_directory, sizeof(work_directory));
+
+    /* 1. Schema v1 DB on disk is quarantined and cleanly recreated as schema v2 */
+    char db_path[256];
+    snprintf(db_path, sizeof(db_path), "%s/%s", work_directory, LIBRARY_DB_FILE_NAME);
+    {
+        sqlite3 *legacy_handle = NULL;
+        TEST_ASSERT_EQ_I32(SQLITE_OK, sqlite3_open(db_path, &legacy_handle));
+        TEST_ASSERT_EQ_I32(SQLITE_OK,
+                           sqlite3_exec(legacy_handle,
+                                        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
+                                        "INSERT INTO meta(key, value) VALUES('schema_version', '1');",
+                                        NULL, NULL, NULL));
+        sqlite3_close(legacy_handle);
+    }
+
+    struct library_db database;
+    TEST_ASSERT_TRUE(library_db_open(&database, work_directory));
+    char corrupt_path[256];
+    snprintf(corrupt_path, sizeof(corrupt_path), "%s/%s", work_directory,
+             LIBRARY_DB_CORRUPT_FILE_NAME);
+    TEST_ASSERT_TRUE(file_exists(corrupt_path));
+
+    int64_t track_alpha = insert_track(&database, "/m/a.flac", "Alpha", "Art", "Alb", "Pop", 1u, 100);
+    TEST_ASSERT_TRUE(track_alpha > 0);
+    int64_t track_zeta = insert_track(&database, "/m/z.flac", "Zeta", "Art", "Alb", "Pop", 2u, 300);
+    int64_t track_mid = insert_track(&database, "/m/m.flac", "Mid", "Art", "Alb", "Pop", 3u, 200);
+    bool fav_out = false;
+    TEST_ASSERT_TRUE(library_db_toggle_favorite(&database, LIBRARY_DB_FAVORITE_TRACK, track_mid, &fav_out));
+
+    /* 2. Create playlist trims whitespace, rejects empty & case-insensitive duplicates */
+    TEST_ASSERT_FALSE(library_db_create_playlist(&database, "   ", 1000, NULL));
+    int64_t pl_work = 0;
+    TEST_ASSERT_TRUE(library_db_create_playlist(&database, "  Workout  ", 1000, &pl_work));
+    TEST_ASSERT_TRUE(library_db_playlist_name_exists(&database, "workout", 0));
+    TEST_ASSERT_FALSE(library_db_playlist_name_exists(&database, "workout", pl_work));
+    TEST_ASSERT_FALSE(library_db_create_playlist(&database, "workout", 1001, NULL));
+
+    int64_t pl_chill = 0;
+    TEST_ASSERT_TRUE(library_db_create_playlist(&database, "Chill", 2000, &pl_chill));
+
+    /* 3. Rename allows case-only self-rename, blocks collision with another playlist */
+    TEST_ASSERT_FALSE(library_db_rename_playlist(&database, pl_work, "chill"));
+    TEST_ASSERT_TRUE(library_db_rename_playlist(&database, pl_work, "workout"));
+    char pl_name[64];
+    TEST_ASSERT_TRUE(library_db_get_playlist_name(&database, pl_work, pl_name, sizeof(pl_name)));
+    TEST_ASSERT_EQ_STR("workout", pl_name);
+
+    /* 4. .m3u playlist edited/renamed sets is_customized = 1 and survives rescan */
+    const char *m3u_tracks[2] = {"/m/a.flac", "/m/z.flac"};
+    TEST_ASSERT_TRUE(library_db_upsert_m3u_playlist(&database, "Road", "/m/road.m3u", m3u_tracks, 2u));
+    struct library_db_collection pls = {LIBRARY_DB_COLLECTION_PLAYLISTS, 0};
+    struct library_db_row pl_rows[4];
+    uint32_t pl_count = library_db_fetch_window(&database, &pls, LIBRARY_SORT_OLDEST, 0u, 4u, pl_rows);
+    TEST_ASSERT_EQ_U32(3u, pl_count);
+    int64_t pl_road = pl_rows[2].id;
+    TEST_ASSERT_TRUE(library_db_rename_playlist(&database, pl_road, "Road Custom"));
+    int64_t add_ids[1] = {track_mid};
+    int64_t rem_ids[1] = {track_zeta};
+    TEST_ASSERT_TRUE(library_db_apply_playlist_tracks_diff(&database, pl_road, add_ids, 1u, rem_ids, 1u));
+    TEST_ASSERT_TRUE(library_db_upsert_m3u_playlist(&database, "Road", "/m/road.m3u", m3u_tracks, 2u));
+    TEST_ASSERT_TRUE(library_db_get_playlist_name(&database, pl_road, pl_name, sizeof(pl_name)));
+    TEST_ASSERT_EQ_STR("Road Custom", pl_name);
+    TEST_ASSERT_TRUE(library_db_playlist_contains_track(&database, pl_road, track_mid));
+    TEST_ASSERT_FALSE(library_db_playlist_contains_track(&database, pl_road, track_zeta));
+
+    /* 5. Playlists sort scope persistence + 4 sort modes */
+    TEST_ASSERT_TRUE(library_db_set_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_PLAYLISTS, LIBRARY_SORT_RECENT));
+    TEST_ASSERT_EQ_I32(LIBRARY_SORT_RECENT,
+                       library_db_get_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_PLAYLISTS));
+    pl_count = library_db_fetch_window(&database, &pls, LIBRARY_SORT_REVERSE_ALPHABETICAL, 0u, 4u, pl_rows);
+    TEST_ASSERT_EQ_STR("workout", pl_rows[0].title);
+    TEST_ASSERT_EQ_STR("Chill", pl_rows[2].title);
+
+    /* 6. Per-playlist sort mode defaults to OLDEST, persists, and governs sequential playback queue */
+    TEST_ASSERT_EQ_I32(LIBRARY_SORT_OLDEST, library_db_get_playlist_sort_mode(&database, pl_road));
+    TEST_ASSERT_TRUE(library_db_set_playlist_sort_mode(&database, pl_road, LIBRARY_SORT_REVERSE_ALPHABETICAL));
+    TEST_ASSERT_EQ_I32(LIBRARY_SORT_REVERSE_ALPHABETICAL,
+                       library_db_get_playlist_sort_mode(&database, pl_road));
+
+    struct library_db_collection road_tracks = {LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST, pl_road};
+    struct library_db_row track_rows[4];
+    uint32_t t_count = library_db_fetch_window(&database, &road_tracks, LIBRARY_SORT_LIKED_FIRST, 0u, 4u, track_rows);
+    TEST_ASSERT_EQ_U32(2u, t_count);
+    TEST_ASSERT_EQ_STR("Mid", track_rows[0].title);
+
+    uint32_t slot = 0u, total = 0u;
+    TEST_ASSERT_TRUE(library_db_build_playback_queue(&database, &road_tracks, 0, false, &slot, &total));
+    TEST_ASSERT_EQ_U32(2u, total);
+    struct library_db_track_details q0;
+    TEST_ASSERT_TRUE(library_db_get_queue_track(&database, 0u, &q0));
+    TEST_ASSERT_EQ_STR("Mid", q0.title); /* 'Mid' > 'Alpha' under REVERSE_ALPHABETICAL */
+
+    /* 7. ALL_SONGS honors RECENT and OLDEST */
+    struct library_db_collection all_tracks = {LIBRARY_DB_COLLECTION_TRACKS_ALL, 0};
+    t_count = library_db_fetch_window(&database, &all_tracks, LIBRARY_SORT_RECENT, 0u, 4u, track_rows);
+    TEST_ASSERT_EQ_U32(3u, t_count);
+    TEST_ASSERT_EQ_STR("Zeta", track_rows[0].title);
+
+    library_db_close(&database);
+    remove_tree(work_directory);
+}
+
 void run_library_db_tests(void) {
     printf("Library DB tests...\n");
     RUN_TEST(test_open_creates_schema);
@@ -814,4 +919,5 @@ void run_library_db_tests(void) {
     RUN_TEST(test_empty_database_queries_are_calm);
     RUN_TEST(test_scale_has_no_track_cap_and_windows_stay_fast);
     RUN_TEST(test_playback_queue_shuffle_reconcile_and_persistence);
+    RUN_TEST(test_playlist_crud_sort_and_m3u_customization);
 }

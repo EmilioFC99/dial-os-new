@@ -295,6 +295,9 @@ static bool create_schema(sqlite3 *handle) {
         "  name TEXT NOT NULL,"
         "  name_sort TEXT NOT NULL,"
         "  source_m3u TEXT,"
+        "  added_at_seconds INTEGER NOT NULL DEFAULT 0,"
+        "  sort_mode INTEGER NOT NULL DEFAULT 4,"
+        "  is_customized INTEGER NOT NULL DEFAULT 0,"
         "  is_dismissed INTEGER NOT NULL DEFAULT 0,"
         "  track_count INTEGER NOT NULL DEFAULT 0"
         ");"
@@ -359,6 +362,25 @@ static bool set_meta_value(sqlite3 *handle, const char *key, const char *value) 
     return ok;
 }
 
+static bool schema_version_matches_or_empty(sqlite3 *handle) {
+    sqlite3_stmt *table_stmt = NULL;
+    bool has_meta = false;
+    if (sqlite3_prepare_v2(handle,
+                           "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta' LIMIT 1;",
+                           -1, &table_stmt, NULL) == SQLITE_OK) {
+        has_meta = (sqlite3_step(table_stmt) == SQLITE_ROW);
+        sqlite3_finalize(table_stmt);
+    }
+    if (!has_meta) {
+        return true;
+    }
+    char version_text[32];
+    if (!get_meta_value(handle, "schema_version", version_text, sizeof(version_text))) {
+        return true;
+    }
+    return atoi(version_text) == LIBRARY_DB_SCHEMA_VERSION;
+}
+
 static sqlite3 *open_and_init_handle(const char *database_path) {
     sqlite3 *handle = NULL;
     int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
@@ -368,7 +390,8 @@ static sqlite3 *open_and_init_handle(const char *database_path) {
         }
         return NULL;
     }
-    if (!configure_pragmas(handle) || !verify_quick_check(handle) || !create_schema(handle)) {
+    if (!configure_pragmas(handle) || !verify_quick_check(handle) ||
+        !schema_version_matches_or_empty(handle) || !create_schema(handle)) {
         sqlite3_close(handle);
         return NULL;
     }
@@ -1095,13 +1118,22 @@ bool library_db_toggle_favorite(struct library_db *database, enum library_db_fav
     return ok;
 }
 
+static const char *sort_scope_meta_key(enum library_db_sort_scope scope) {
+    if (scope == LIBRARY_DB_SORT_SCOPE_ARTISTS) {
+        return "artist_sort_mode";
+    }
+    if (scope == LIBRARY_DB_SORT_SCOPE_PLAYLISTS) {
+        return "playlist_sort_mode";
+    }
+    return "album_sort_mode";
+}
+
 bool library_db_set_sort_mode(struct library_db *database, enum library_db_sort_scope scope,
                               enum library_sort_mode sort_mode) {
     if (database == NULL || database->handle == NULL || sort_mode >= LIBRARY_SORT_MODE_COUNT) {
         return false;
     }
-    const char *key =
-        (scope == LIBRARY_DB_SORT_SCOPE_ARTISTS) ? "artist_sort_mode" : "album_sort_mode";
+    const char *key = sort_scope_meta_key(scope);
     char value[16];
     snprintf(value, sizeof(value), "%d", (int)sort_mode);
     pthread_mutex_lock(&database->mutex);
@@ -1115,8 +1147,7 @@ enum library_sort_mode library_db_get_sort_mode(struct library_db *database,
     if (database == NULL || database->handle == NULL) {
         return LIBRARY_SORT_ALPHABETICAL;
     }
-    const char *key =
-        (scope == LIBRARY_DB_SORT_SCOPE_ARTISTS) ? "artist_sort_mode" : "album_sort_mode";
+    const char *key = sort_scope_meta_key(scope);
     char value[16];
     pthread_mutex_lock(&database->mutex);
     bool found = get_meta_value(database->handle, key, value, sizeof(value));
@@ -1147,29 +1178,33 @@ bool library_db_upsert_m3u_playlist(struct library_db *database, const char *nam
 
     int64_t playlist_id = 0;
     int is_dismissed = 0;
+    int is_customized = 0;
     sqlite3_stmt *select_stmt = NULL;
-    if (sqlite3_prepare_v2(database->handle,
-                           "SELECT id, is_dismissed FROM playlists WHERE playlist_uid = ?1;", -1,
-                           &select_stmt, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(
+            database->handle,
+            "SELECT id, is_dismissed, is_customized FROM playlists WHERE playlist_uid = ?1;", -1,
+            &select_stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(select_stmt, 1, (sqlite3_int64)playlist_uid);
         if (sqlite3_step(select_stmt) == SQLITE_ROW) {
             playlist_id = sqlite3_column_int64(select_stmt, 0);
             is_dismissed = sqlite3_column_int(select_stmt, 1);
+            is_customized = sqlite3_column_int(select_stmt, 2);
         }
         sqlite3_finalize(select_stmt);
     }
 
-    if (is_dismissed != 0) {
+    if (is_dismissed != 0 || is_customized != 0) {
         pthread_mutex_unlock(&database->mutex);
         return true;
     }
 
     if (playlist_id == 0) {
         sqlite3_stmt *insert_stmt = NULL;
-        if (sqlite3_prepare_v2(database->handle,
-                               "INSERT INTO playlists(playlist_uid, name, name_sort, source_m3u) "
-                               "VALUES(?1, ?2, ?3, ?4);",
-                               -1, &insert_stmt, NULL) != SQLITE_OK) {
+        if (sqlite3_prepare_v2(
+                database->handle,
+                "INSERT INTO playlists(playlist_uid, name, name_sort, source_m3u, added_at_seconds) "
+                "VALUES(?1, ?2, ?3, ?4, ?5);",
+                -1, &insert_stmt, NULL) != SQLITE_OK) {
             pthread_mutex_unlock(&database->mutex);
             return false;
         }
@@ -1177,6 +1212,7 @@ bool library_db_upsert_m3u_playlist(struct library_db *database, const char *nam
         sqlite3_bind_text(insert_stmt, 2, name, -1, SQLITE_STATIC);
         sqlite3_bind_text(insert_stmt, 3, name_sort, -1, SQLITE_STATIC);
         sqlite3_bind_text(insert_stmt, 4, source_m3u_path, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(insert_stmt, 5, (sqlite3_int64)time(NULL));
         bool inserted = (sqlite3_step(insert_stmt) == SQLITE_DONE);
         sqlite3_finalize(insert_stmt);
         if (!inserted) {
@@ -1289,6 +1325,363 @@ bool library_db_delete_playlist(struct library_db *database, int64_t playlist_id
     return ok;
 }
 
+static bool trim_playlist_name(const char *input, char *trimmed_out, size_t capacity) {
+    if (input == NULL || trimmed_out == NULL || capacity == 0u) {
+        return false;
+    }
+    const char *start = input;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') {
+        start++;
+    }
+    size_t len = strlen(start);
+    while (len > 0u && (start[len - 1u] == ' ' || start[len - 1u] == '\t' ||
+                        start[len - 1u] == '\r' || start[len - 1u] == '\n')) {
+        len--;
+    }
+    if (len == 0u) {
+        trimmed_out[0] = '\0';
+        return false;
+    }
+    if (len >= capacity) {
+        len = capacity - 1u;
+    }
+    memcpy(trimmed_out, start, len);
+    trimmed_out[len] = '\0';
+    return true;
+}
+
+static bool playlist_name_exists_locked(sqlite3 *handle, const char *trimmed_name,
+                                        int64_t exclude_playlist_id) {
+    sqlite3_stmt *stmt = NULL;
+    bool exists = false;
+    if (sqlite3_prepare_v2(
+            handle,
+            "SELECT 1 FROM playlists WHERE is_dismissed = 0 AND id != ?1 "
+            "AND LOWER(name) = LOWER(?2) LIMIT 1;",
+            -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, exclude_playlist_id);
+        sqlite3_bind_text(stmt, 2, trimmed_name, -1, SQLITE_STATIC);
+        exists = (sqlite3_step(stmt) == SQLITE_ROW);
+        sqlite3_finalize(stmt);
+    }
+    return exists;
+}
+
+bool library_db_playlist_name_exists(struct library_db *database, const char *name,
+                                     int64_t exclude_playlist_id) {
+    if (database == NULL || database->handle == NULL || name == NULL) {
+        return false;
+    }
+    char trimmed[LIBRARY_DB_ROW_TEXT_BYTES];
+    if (!trim_playlist_name(name, trimmed, sizeof(trimmed))) {
+        return false;
+    }
+    pthread_mutex_lock(&database->mutex);
+    bool exists = playlist_name_exists_locked(database->handle, trimmed, exclude_playlist_id);
+    pthread_mutex_unlock(&database->mutex);
+    return exists;
+}
+
+bool library_db_create_playlist(struct library_db *database, const char *name,
+                                int64_t added_at_seconds, int64_t *playlist_id_out) {
+    if (database == NULL || database->handle == NULL || name == NULL) {
+        return false;
+    }
+    char trimmed[LIBRARY_DB_ROW_TEXT_BYTES];
+    if (!trim_playlist_name(name, trimmed, sizeof(trimmed))) {
+        return false;
+    }
+    char name_sort[SORT_KEY_BYTES];
+    build_sort_key(trimmed, name_sort, sizeof(name_sort));
+    int64_t timestamp = (added_at_seconds > 0) ? added_at_seconds : (int64_t)time(NULL);
+
+    pthread_mutex_lock(&database->mutex);
+    if (playlist_name_exists_locked(database->handle, trimmed, 0)) {
+        pthread_mutex_unlock(&database->mutex);
+        return false;
+    }
+
+    char uid_seed[160];
+    uint64_t uid = 0u;
+    for (uint32_t attempt = 0u; attempt < 16u; attempt++) {
+        snprintf(uid_seed, sizeof(uid_seed), "%s:%lld:%u", trimmed, (long long)timestamp, attempt);
+        uid = hash_two_part_uid("playlist:user", uid_seed, NULL);
+        sqlite3_stmt *chk = NULL;
+        bool clash = false;
+        if (sqlite3_prepare_v2(database->handle,
+                               "SELECT 1 FROM playlists WHERE playlist_uid = ?1 LIMIT 1;", -1,
+                               &chk, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(chk, 1, (sqlite3_int64)uid);
+            clash = (sqlite3_step(chk) == SQLITE_ROW);
+            sqlite3_finalize(chk);
+        }
+        if (!clash) {
+            break;
+        }
+    }
+
+    sqlite3_stmt *stmt = NULL;
+    bool ok = false;
+    if (sqlite3_prepare_v2(
+            database->handle,
+            "INSERT INTO playlists(playlist_uid, name, name_sort, added_at_seconds, sort_mode) "
+            "VALUES(?1, ?2, ?3, ?4, ?5);",
+            -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, (sqlite3_int64)uid);
+        sqlite3_bind_text(stmt, 2, trimmed, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 3, name_sort, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(stmt, 4, timestamp);
+        sqlite3_bind_int(stmt, 5, (int)LIBRARY_SORT_OLDEST);
+        ok = (sqlite3_step(stmt) == SQLITE_DONE);
+        sqlite3_finalize(stmt);
+    }
+    if (ok && playlist_id_out != NULL) {
+        *playlist_id_out = sqlite3_last_insert_rowid(database->handle);
+    }
+    pthread_mutex_unlock(&database->mutex);
+    return ok;
+}
+
+bool library_db_rename_playlist(struct library_db *database, int64_t playlist_id,
+                                const char *new_name) {
+    if (database == NULL || database->handle == NULL || playlist_id <= 0 || new_name == NULL) {
+        return false;
+    }
+    char trimmed[LIBRARY_DB_ROW_TEXT_BYTES];
+    if (!trim_playlist_name(new_name, trimmed, sizeof(trimmed))) {
+        return false;
+    }
+    char name_sort[SORT_KEY_BYTES];
+    build_sort_key(trimmed, name_sort, sizeof(name_sort));
+
+    pthread_mutex_lock(&database->mutex);
+    if (playlist_name_exists_locked(database->handle, trimmed, playlist_id)) {
+        pthread_mutex_unlock(&database->mutex);
+        return false;
+    }
+    sqlite3_stmt *stmt = NULL;
+    bool ok = false;
+    if (sqlite3_prepare_v2(
+            database->handle,
+            "UPDATE playlists SET name = ?1, name_sort = ?2, "
+            "is_customized = CASE WHEN source_m3u IS NOT NULL THEN 1 ELSE is_customized END "
+            "WHERE id = ?3 AND is_dismissed = 0;",
+            -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, trimmed, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 2, name_sort, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(stmt, 3, playlist_id);
+        ok = (sqlite3_step(stmt) == SQLITE_DONE) && (sqlite3_changes(database->handle) > 0);
+        sqlite3_finalize(stmt);
+    }
+    pthread_mutex_unlock(&database->mutex);
+    return ok;
+}
+
+bool library_db_get_playlist_name(struct library_db *database, int64_t playlist_id, char *name_out,
+                                  size_t capacity) {
+    if (database == NULL || database->handle == NULL || playlist_id <= 0 || name_out == NULL ||
+        capacity == 0u) {
+        return false;
+    }
+    name_out[0] = '\0';
+    pthread_mutex_lock(&database->mutex);
+    sqlite3_stmt *stmt = NULL;
+    bool found = false;
+    if (sqlite3_prepare_v2(database->handle,
+                           "SELECT name FROM playlists WHERE id = ?1 AND is_dismissed = 0;", -1,
+                           &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, playlist_id);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char *name = (const char *)sqlite3_column_text(stmt, 0);
+            copy_text_bounded(name_out, capacity, name != NULL ? name : "");
+            found = true;
+        }
+        sqlite3_finalize(stmt);
+    }
+    pthread_mutex_unlock(&database->mutex);
+    return found;
+}
+
+static enum library_sort_mode get_playlist_sort_mode_locked(sqlite3 *handle, int64_t playlist_id) {
+    sqlite3_stmt *stmt = NULL;
+    enum library_sort_mode mode = LIBRARY_SORT_OLDEST;
+    if (sqlite3_prepare_v2(handle,
+                           "SELECT sort_mode FROM playlists WHERE id = ?1 AND is_dismissed = 0;",
+                           -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, playlist_id);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            int raw_mode = sqlite3_column_int(stmt, 0);
+            if (raw_mode >= 0 && raw_mode < (int)LIBRARY_SORT_MODE_COUNT) {
+                mode = (enum library_sort_mode)raw_mode;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    return mode;
+}
+
+enum library_sort_mode library_db_get_playlist_sort_mode(struct library_db *database,
+                                                          int64_t playlist_id) {
+    if (database == NULL || database->handle == NULL || playlist_id <= 0) {
+        return LIBRARY_SORT_OLDEST;
+    }
+    pthread_mutex_lock(&database->mutex);
+    enum library_sort_mode mode = get_playlist_sort_mode_locked(database->handle, playlist_id);
+    pthread_mutex_unlock(&database->mutex);
+    return mode;
+}
+
+bool library_db_set_playlist_sort_mode(struct library_db *database, int64_t playlist_id,
+                                       enum library_sort_mode sort_mode) {
+    if (database == NULL || database->handle == NULL || playlist_id <= 0 ||
+        sort_mode >= LIBRARY_SORT_MODE_COUNT) {
+        return false;
+    }
+    pthread_mutex_lock(&database->mutex);
+    sqlite3_stmt *stmt = NULL;
+    bool ok = false;
+    if (sqlite3_prepare_v2(database->handle,
+                           "UPDATE playlists SET sort_mode = ?1 WHERE id = ?2 AND is_dismissed = 0;",
+                           -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, (int)sort_mode);
+        sqlite3_bind_int64(stmt, 2, playlist_id);
+        ok = (sqlite3_step(stmt) == SQLITE_DONE) && (sqlite3_changes(database->handle) > 0);
+        sqlite3_finalize(stmt);
+    }
+    pthread_mutex_unlock(&database->mutex);
+    return ok;
+}
+
+bool library_db_playlist_contains_track(struct library_db *database, int64_t playlist_id,
+                                        int64_t track_id) {
+    if (database == NULL || database->handle == NULL || playlist_id <= 0 || track_id <= 0) {
+        return false;
+    }
+    pthread_mutex_lock(&database->mutex);
+    sqlite3_stmt *stmt = NULL;
+    bool contains = false;
+    if (sqlite3_prepare_v2(database->handle,
+                           "SELECT 1 FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2 "
+                           "LIMIT 1;",
+                           -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, playlist_id);
+        sqlite3_bind_int64(stmt, 2, track_id);
+        contains = (sqlite3_step(stmt) == SQLITE_ROW);
+        sqlite3_finalize(stmt);
+    }
+    pthread_mutex_unlock(&database->mutex);
+    return contains;
+}
+
+uint32_t library_db_fetch_playlist_track_ids(struct library_db *database, int64_t playlist_id,
+                                             int64_t *track_ids_out, uint32_t capacity) {
+    if (database == NULL || database->handle == NULL || playlist_id <= 0 ||
+        track_ids_out == NULL || capacity == 0u) {
+        return 0u;
+    }
+    pthread_mutex_lock(&database->mutex);
+    sqlite3_stmt *stmt = NULL;
+    uint32_t count = 0u;
+    if (sqlite3_prepare_v2(database->handle,
+                           "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 "
+                           "ORDER BY position ASC LIMIT ?2;",
+                           -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, playlist_id);
+        sqlite3_bind_int(stmt, 2, (int)capacity);
+        while (count < capacity && sqlite3_step(stmt) == SQLITE_ROW) {
+            track_ids_out[count++] = sqlite3_column_int64(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+    pthread_mutex_unlock(&database->mutex);
+    return count;
+}
+
+bool library_db_apply_playlist_tracks_diff(struct library_db *database, int64_t playlist_id,
+                                           const int64_t *add_track_ids, uint32_t add_count,
+                                           const int64_t *remove_track_ids, uint32_t remove_count) {
+    if (database == NULL || database->handle == NULL || playlist_id <= 0) {
+        return false;
+    }
+    pthread_mutex_lock(&database->mutex);
+    if (!execute_sql(database->handle, "BEGIN IMMEDIATE;")) {
+        pthread_mutex_unlock(&database->mutex);
+        return false;
+    }
+
+    bool ok = true;
+    if (remove_track_ids != NULL && remove_count > 0u) {
+        sqlite3_stmt *del_stmt = NULL;
+        if (sqlite3_prepare_v2(
+                database->handle,
+                "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2;", -1,
+                &del_stmt, NULL) == SQLITE_OK) {
+            for (uint32_t idx = 0u; idx < remove_count; idx++) {
+                sqlite3_reset(del_stmt);
+                sqlite3_bind_int64(del_stmt, 1, playlist_id);
+                sqlite3_bind_int64(del_stmt, 2, remove_track_ids[idx]);
+                if (sqlite3_step(del_stmt) != SQLITE_DONE) {
+                    ok = false;
+                    break;
+                }
+            }
+            sqlite3_finalize(del_stmt);
+        } else {
+            ok = false;
+        }
+    }
+
+    if (ok && add_track_ids != NULL && add_count > 0u) {
+        sqlite3_stmt *ins_stmt = NULL;
+        if (sqlite3_prepare_v2(
+                database->handle,
+                "INSERT INTO playlist_tracks(playlist_id, position, track_id) "
+                "SELECT ?1, COALESCE((SELECT MAX(position) + 1 FROM playlist_tracks "
+                "WHERE playlist_id = ?1), 0), ?2 "
+                "WHERE NOT EXISTS(SELECT 1 FROM playlist_tracks "
+                "WHERE playlist_id = ?1 AND track_id = ?2);",
+                -1, &ins_stmt, NULL) == SQLITE_OK) {
+            for (uint32_t idx = 0u; idx < add_count; idx++) {
+                sqlite3_reset(ins_stmt);
+                sqlite3_bind_int64(ins_stmt, 1, playlist_id);
+                sqlite3_bind_int64(ins_stmt, 2, add_track_ids[idx]);
+                if (sqlite3_step(ins_stmt) != SQLITE_DONE) {
+                    ok = false;
+                    break;
+                }
+            }
+            sqlite3_finalize(ins_stmt);
+        } else {
+            ok = false;
+        }
+    }
+
+    if (ok) {
+        sqlite3_stmt *upd_stmt = NULL;
+        if (sqlite3_prepare_v2(
+                database->handle,
+                "UPDATE playlists SET track_count = (SELECT COUNT(*) FROM playlist_tracks "
+                "WHERE playlist_id = ?1), "
+                "is_customized = CASE WHEN source_m3u IS NOT NULL THEN 1 ELSE is_customized END "
+                "WHERE id = ?1;",
+                -1, &upd_stmt, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(upd_stmt, 1, playlist_id);
+            ok = (sqlite3_step(upd_stmt) == SQLITE_DONE);
+            sqlite3_finalize(upd_stmt);
+        } else {
+            ok = false;
+        }
+    }
+
+    if (ok) {
+        ok = execute_sql(database->handle, "COMMIT;");
+    } else {
+        (void)execute_sql(database->handle, "ROLLBACK;");
+    }
+    pthread_mutex_unlock(&database->mutex);
+    return ok;
+}
+
 bool library_db_put_m3u_file(struct library_db *database, const char *path,
                              uint64_t file_size_bytes, int64_t mtime_seconds) {
     if (database == NULL || database->handle == NULL || path == NULL || path[0] == '\0') {
@@ -1391,6 +1784,50 @@ static const char *order_clause_for_collection(enum library_db_collection_kind k
             case LIBRARY_SORT_ALPHABETICAL:
             default:
                 return "ORDER BY ar.name_sort ASC, ar.id ASC";
+        }
+    }
+    if (kind == LIBRARY_DB_COLLECTION_PLAYLISTS) {
+        switch (sort_mode) {
+            case LIBRARY_SORT_REVERSE_ALPHABETICAL:
+                return "ORDER BY p.name_sort DESC, p.id DESC";
+            case LIBRARY_SORT_RECENT:
+                return "ORDER BY p.added_at_seconds DESC, p.id DESC";
+            case LIBRARY_SORT_OLDEST:
+                return "ORDER BY p.added_at_seconds ASC, p.id ASC";
+            case LIBRARY_SORT_LIKED_FIRST:
+            case LIBRARY_SORT_ALPHABETICAL:
+            default:
+                return "ORDER BY p.name_sort ASC, p.id ASC";
+        }
+    }
+    if (kind == LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST) {
+        switch (sort_mode) {
+            case LIBRARY_SORT_REVERSE_ALPHABETICAL:
+                return "ORDER BY t.title_sort DESC, t.id DESC";
+            case LIBRARY_SORT_LIKED_FIRST:
+                return "ORDER BY t.is_favorite DESC, t.title_sort ASC, t.id ASC";
+            case LIBRARY_SORT_RECENT:
+                return "ORDER BY pt.position DESC";
+            case LIBRARY_SORT_OLDEST:
+                return "ORDER BY pt.position ASC";
+            case LIBRARY_SORT_ALPHABETICAL:
+            default:
+                return "ORDER BY t.title_sort ASC, t.id ASC";
+        }
+    }
+    if (kind == LIBRARY_DB_COLLECTION_TRACKS_ALL) {
+        switch (sort_mode) {
+            case LIBRARY_SORT_REVERSE_ALPHABETICAL:
+                return "ORDER BY t.title_sort DESC, t.id DESC";
+            case LIBRARY_SORT_LIKED_FIRST:
+                return "ORDER BY t.is_favorite DESC, t.title_sort ASC, t.id ASC";
+            case LIBRARY_SORT_RECENT:
+                return "ORDER BY t.added_at_seconds DESC, t.id DESC";
+            case LIBRARY_SORT_OLDEST:
+                return "ORDER BY t.added_at_seconds ASC, t.id ASC";
+            case LIBRARY_SORT_ALPHABETICAL:
+            default:
+                return "ORDER BY t.title_sort ASC, t.id ASC";
         }
     }
     return "";
@@ -1505,16 +1942,18 @@ static bool prepare_window_statement(sqlite3 *handle, const struct library_db_co
             break;
         case LIBRARY_DB_COLLECTION_PLAYLISTS:
             snprintf(sql, sizeof(sql),
-                     "SELECT p.id, p.playlist_uid, 0, 0, p.track_count, 0, 0, 0, 0, 0, 0, 0, 0, "
-                     "p.name, '' FROM playlists p WHERE p.is_dismissed = 0 "
-                     "ORDER BY p.name_sort ASC, p.id ASC LIMIT ?2 OFFSET ?3;");
+                     "SELECT p.id, p.playlist_uid, 0, p.added_at_seconds, p.track_count, 0, 0, 0, "
+                     "0, 0, 0, 0, 0, p.name, '' FROM playlists p WHERE p.is_dismissed = 0 "
+                     "%s LIMIT ?2 OFFSET ?3;",
+                     order_clause_for_collection(collection->kind, sort_mode));
             break;
         case LIBRARY_DB_COLLECTION_TRACKS_ALL:
             snprintf(sql, sizeof(sql),
                      "SELECT t.id, t.audio_fingerprint, t.album_id, t.added_at_seconds, 0, "
                      "t.duration_seconds, 0, t.track_number, t.disc_number, 0, 0, 0, "
                      "t.is_favorite, t.title, t.artist_name "
-                     "FROM tracks t ORDER BY t.title_sort ASC, t.id ASC LIMIT ?2 OFFSET ?3;");
+                     "FROM tracks t %s LIMIT ?2 OFFSET ?3;",
+                     order_clause_for_collection(collection->kind, sort_mode));
             break;
         case LIBRARY_DB_COLLECTION_TRACKS_FAVORITES:
             snprintf(sql, sizeof(sql),
@@ -1561,7 +2000,8 @@ static bool prepare_window_statement(sqlite3 *handle, const struct library_db_co
                      "t.duration_seconds, 0, t.track_number, t.disc_number, 0, 0, 0, "
                      "t.is_favorite, t.title, t.artist_name "
                      "FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id "
-                     "WHERE pt.playlist_id = ?1 ORDER BY pt.position ASC LIMIT ?2 OFFSET ?3;");
+                     "WHERE pt.playlist_id = ?1 %s LIMIT ?2 OFFSET ?3;",
+                     order_clause_for_collection(collection->kind, sort_mode));
             break;
         default:
             return false;
@@ -2197,7 +2637,8 @@ bool library_db_get_track_details_by_path(struct library_db *database, const cha
     return found;
 }
 
-static const char *collection_ordered_track_ids_sql(const struct library_db_collection *collection,
+static const char *collection_ordered_track_ids_sql(sqlite3 *handle,
+                                                    const struct library_db_collection *collection,
                                                     bool *needs_context_id_out) {
     *needs_context_id_out = false;
     switch (collection->kind) {
@@ -2220,10 +2661,36 @@ static const char *collection_ordered_track_ids_sql(const struct library_db_coll
             *needs_context_id_out = true;
             return "SELECT t.id AS track_id FROM track_genres tg JOIN tracks t ON t.id = tg.track_id "
                    "WHERE tg.genre_id = ?1 ORDER BY t.title_sort ASC, t.id ASC";
-        case LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST:
+        case LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST: {
             *needs_context_id_out = true;
-            return "SELECT t.id AS track_id FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id "
-                   "WHERE pt.playlist_id = ?1 ORDER BY pt.position ASC";
+            enum library_sort_mode pl_sort =
+                (handle != NULL) ? get_playlist_sort_mode_locked(handle, collection->context_id)
+                                 : LIBRARY_SORT_OLDEST;
+            switch (pl_sort) {
+                case LIBRARY_SORT_ALPHABETICAL:
+                    return "SELECT t.id AS track_id FROM playlist_tracks pt "
+                           "JOIN tracks t ON t.id = pt.track_id "
+                           "WHERE pt.playlist_id = ?1 ORDER BY t.title_sort ASC, t.id ASC";
+                case LIBRARY_SORT_REVERSE_ALPHABETICAL:
+                    return "SELECT t.id AS track_id FROM playlist_tracks pt "
+                           "JOIN tracks t ON t.id = pt.track_id "
+                           "WHERE pt.playlist_id = ?1 ORDER BY t.title_sort DESC, t.id DESC";
+                case LIBRARY_SORT_LIKED_FIRST:
+                    return "SELECT t.id AS track_id FROM playlist_tracks pt "
+                           "JOIN tracks t ON t.id = pt.track_id "
+                           "WHERE pt.playlist_id = ?1 "
+                           "ORDER BY t.is_favorite DESC, t.title_sort ASC, t.id ASC";
+                case LIBRARY_SORT_RECENT:
+                    return "SELECT t.id AS track_id FROM playlist_tracks pt "
+                           "JOIN tracks t ON t.id = pt.track_id "
+                           "WHERE pt.playlist_id = ?1 ORDER BY pt.position DESC";
+                case LIBRARY_SORT_OLDEST:
+                default:
+                    return "SELECT t.id AS track_id FROM playlist_tracks pt "
+                           "JOIN tracks t ON t.id = pt.track_id "
+                           "WHERE pt.playlist_id = ?1 ORDER BY pt.position ASC";
+            }
+        }
         default:
             return NULL;
     }
@@ -2282,13 +2749,15 @@ bool library_db_build_playback_queue(struct library_db *database,
     if (database == NULL || database->handle == NULL || collection == NULL) {
         return false;
     }
-    bool needs_context = false;
-    const char *base_sql = collection_ordered_track_ids_sql(collection, &needs_context);
-    if (base_sql == NULL) {
-        return false;
-    }
 
     pthread_mutex_lock(&database->mutex);
+    bool needs_context = false;
+    const char *base_sql =
+        collection_ordered_track_ids_sql(database->handle, collection, &needs_context);
+    if (base_sql == NULL) {
+        pthread_mutex_unlock(&database->mutex);
+        return false;
+    }
     if (!execute_sql(database->handle, "BEGIN IMMEDIATE;")) {
         pthread_mutex_unlock(&database->mutex);
         return false;
@@ -2629,16 +3098,18 @@ bool library_db_reconcile_playback_queue(struct library_db *database,
     if (database == NULL || database->handle == NULL || collection == NULL) {
         return false;
     }
-    bool needs_context = false;
-    const char *base_sql = collection_ordered_track_ids_sql(collection, &needs_context);
-    if (base_sql == NULL) {
-        return false;
-    }
     if (active_became_ephemeral_out != NULL) {
         *active_became_ephemeral_out = false;
     }
 
     pthread_mutex_lock(&database->mutex);
+    bool needs_context = false;
+    const char *base_sql =
+        collection_ordered_track_ids_sql(database->handle, collection, &needs_context);
+    if (base_sql == NULL) {
+        pthread_mutex_unlock(&database->mutex);
+        return false;
+    }
     if (!execute_sql(database->handle, "BEGIN IMMEDIATE;")) {
         pthread_mutex_unlock(&database->mutex);
         return false;
@@ -2971,7 +3442,9 @@ bool library_db_toggle_track_in_playlist(struct library_db *database, int64_t pl
         if (sqlite3_prepare_v2(
                 database->handle,
                 "UPDATE playlists SET track_count = (SELECT COUNT(*) FROM playlist_tracks "
-                "WHERE playlist_id = ?1) WHERE id = ?1;",
+                "WHERE playlist_id = ?1), "
+                "is_customized = CASE WHEN source_m3u IS NOT NULL THEN 1 ELSE is_customized END "
+                "WHERE id = ?1;",
                 -1, &upd_stmt, NULL) == SQLITE_OK) {
             sqlite3_bind_int64(upd_stmt, 1, playlist_id);
             ok = (sqlite3_step(upd_stmt) == SQLITE_DONE);
