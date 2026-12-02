@@ -423,6 +423,22 @@ const struct library_db_row *library_controller_get_row(const struct library_con
     return &controller->viewport_rows[local_index];
 }
 
+static void format_albums_crate_subtitle(struct library_view_frame *view) {
+    if (view == NULL || view->kind != LIB_VIEW_ALBUMS || view->is_artist_detail ||
+        view->is_favorites_detail) {
+        return;
+    }
+    int32_t focused = (int32_t)lroundf(view->scroll_position);
+    if (focused < 0) {
+        focused = 0;
+    }
+    if (view->item_count > 0u && (uint32_t)focused >= view->item_count) {
+        focused = (int32_t)(view->item_count - 1u);
+    }
+    snprintf(view->subtitle, sizeof(view->subtitle), "%02u / %02u",
+             view->item_count > 0u ? (unsigned)(focused + 1) : 0u, (unsigned)view->item_count);
+}
+
 static void populate_view_from_db(struct library_controller *controller,
                                   struct library_view_frame *view) {
     if (controller == NULL || controller->database == NULL || view == NULL) {
@@ -513,9 +529,7 @@ static void populate_view_from_db(struct library_controller *controller,
         view->scroll_position = (float)max_scroll;
         view->target_index = (int32_t)max_scroll;
     }
-    if (view->kind == LIB_VIEW_ALBUMS && !view->is_artist_detail && !view->is_favorites_detail) {
-        view->subtitle[0] = '\0';
-    }
+    format_albums_crate_subtitle(view);
 
     const struct library_view_frame *active_view = library_controller_current_view(controller);
     if (active_view == view) {
@@ -1377,11 +1391,10 @@ void library_controller_step(struct library_controller *controller, float delta_
         if (fabsf(active_frame->scroll_position - target_f) < 0.001f) {
             active_frame->scroll_position = target_f;
         }
-        if (active_frame->kind == LIB_VIEW_ALBUMS && !active_frame->is_artist_detail &&
-            !active_frame->is_favorites_detail) {
-            active_frame->subtitle[0] = '\0';
-        }
         maybe_schedule_viewport_prefetch(controller, active_frame);
+    }
+    if (controller->stack_depth > 0u) {
+        format_albums_crate_subtitle(&controller->view_stack[controller->stack_depth - 1u]);
     }
 }
 

@@ -943,8 +943,8 @@ static void draw_albums_crate_body(const struct framebuffer_surface *surface,
     }
 
     float shelf_half = render_lerp_f32(24.0f, 118.0f, render_normalize_range(crate_factor, 0.36f, 0.85f));
-    render_draw_line_aa(surface, (float)SCREEN_CENTER_X - shelf_half, 224.0f,
-                        (float)SCREEN_CENTER_X + shelf_half, 224.0f, 1.0f, palette->hairline_strong,
+    render_draw_line_aa(surface, (float)SCREEN_CENTER_X - shelf_half, 219.0f,
+                        (float)SCREEN_CENTER_X + shelf_half, 219.0f, 1.0f, palette->hairline_strong,
                         0.45f * body_alpha * render_normalize_range(crate_factor, 0.36f, 0.85f));
 
     int32_t min_idx = (int32_t)floorf(view->scroll_position) - 3;
@@ -1045,22 +1045,15 @@ static void draw_albums_crate_body(const struct framebuffer_surface *surface,
         library_controller_get_row(controller, (uint32_t)focused);
     if (focused_album != NULL) {
         render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_18, focused_album->title,
-                                 (float)SCREEN_CENTER_X + text_dx, 246.0f + bottom_dy, 224.0f,
+                                 (float)SCREEN_CENTER_X + text_dx, 235.0f + bottom_dy, 224.0f,
                                  controller->elapsed_seconds, palette->ink_primary, text_alpha);
         char meta_line[160];
         snprintf(meta_line, sizeof(meta_line), "%s \xC2\xB7 %u TRACKS", focused_album->subtitle,
                  (unsigned)focused_album->count);
         render_draw_marquee_text(surface, FONT_STYLE_MONO_9, meta_line,
-                                 (float)SCREEN_CENTER_X + text_dx, 268.0f + bottom_dy, 214.0f,
+                                 (float)SCREEN_CENTER_X + text_dx, 254.0f + bottom_dy, 214.0f,
                                  controller->elapsed_seconds, palette->ink_secondary, text_alpha);
     }
-
-    char counter_text[32];
-    snprintf(counter_text, sizeof(counter_text), "%02u / %02u",
-             view->item_count > 0u ? (unsigned)(focused + 1) : 0u, (unsigned)view->item_count);
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_9, counter_text, (float)SCREEN_CENTER_X,
-                           294.0f + bottom_dy, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
-                           palette->ink_secondary, bottom_alpha);
 
     enum library_sort_mode album_sort = library_controller_effective_sort_mode(controller, view);
     float sort_bob = sinf(controller->elapsed_seconds * 2.4f + 1.2f) * 1.1f;

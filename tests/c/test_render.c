@@ -1014,6 +1014,60 @@ static void test_qol_visual_invariants(void) {
         }
     }
 
+    /* 3. Albums crate: top counter "01 / 04" below "Albums", tightened title band, no bottom counter */
+    lib.stack_depth = 2u;
+    lib.transition_progress = 1.0f;
+    lib.bloom_progress = 1.0f;
+    struct library_view_frame *alb_view = &lib.view_stack[1];
+    memset(alb_view, 0, sizeof(*alb_view));
+    alb_view->kind = LIB_VIEW_ALBUMS;
+    snprintf(alb_view->title, sizeof(alb_view->title), "Albums");
+    snprintf(alb_view->subtitle, sizeof(alb_view->subtitle), "01 / 04");
+    alb_view->item_count = 4u;
+    lib.viewport_start = 0u;
+    lib.viewport_count = 1u;
+    memset(&lib.viewport_rows[0], 0, sizeof(lib.viewport_rows[0]));
+    lib.viewport_rows[0].id = 1;
+    lib.viewport_rows[0].uid = 42ull;
+    lib.viewport_rows[0].count = 5u;
+    snprintf(lib.viewport_rows[0].title, sizeof(lib.viewport_rows[0].title), "Test Album");
+    snprintf(lib.viewport_rows[0].subtitle, sizeof(lib.viewport_rows[0].subtitle), "Test Artist");
+
+    render_draw_library_frame(&surface, &lib, APPEARANCE_MODE_DARK, 0.0f);
+    bool found_top_counter = false;
+    for (uint32_t ly = 56u; ly <= 64u && !found_top_counter; ly++) {
+        for (uint32_t lx = 150u; lx <= 210u; lx++) {
+            uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                 render_map_coordinate_180(lx)];
+            if (px != dark->canvas) {
+                found_top_counter = true;
+                break;
+            }
+        }
+    }
+    TEST_ASSERT_TRUE(found_top_counter);
+
+    bool found_tight_album_title = false;
+    for (uint32_t ly = 228u; ly <= 242u && !found_tight_album_title; ly++) {
+        for (uint32_t lx = 130u; lx <= 230u; lx++) {
+            uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                 render_map_coordinate_180(lx)];
+            if (px == dark->ink_primary) {
+                found_tight_album_title = true;
+                break;
+            }
+        }
+    }
+    TEST_ASSERT_TRUE(found_tight_album_title);
+
+    for (uint32_t ly = 282u; ly <= 292u; ly++) {
+        for (uint32_t lx = 150u; lx <= 210u; lx++) {
+            uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                 render_map_coordinate_180(lx)];
+            TEST_ASSERT_TRUE(((px >> 8u) & 0xFFu) < 0x35u);
+        }
+    }
+
     TEST_ASSERT_EQ_U32(canary_value, pixels[SCREEN_WIDTH]);
     library_controller_destroy(&lib);
     library_cover_cache_destroy(&cover_cache);

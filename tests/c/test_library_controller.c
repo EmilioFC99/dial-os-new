@@ -528,23 +528,33 @@ static void test_albums_sort_pill_and_swipe_up_down(void) {
     library_controller_initialize(&controller, &database, NULL);
     struct library_controller_action action;
 
-    /* Open main Albums crate and verify empty subtitle */
+    /* Open main Albums crate and verify top counter subtitle "01 / 04" updates on focus */
     controller.view_stack[0].scroll_position = 1.0f;
     controller.view_stack[0].target_index = 1;
     send_tap(&controller, 244, 152, 1000ull, &action);
     step_for_seconds(&controller, 0.6f);
-    const struct library_view_frame *albums_view = library_controller_current_view(&controller);
+    struct library_view_frame *albums_view = &controller.view_stack[controller.stack_depth - 1u];
     TEST_ASSERT_EQ_I32(LIB_VIEW_ALBUMS, albums_view->kind);
-    TEST_ASSERT_EQ_STR("", albums_view->subtitle);
+    TEST_ASSERT_EQ_STR("01 / 04", albums_view->subtitle);
+
+    albums_view->scroll_position = 1.0f;
+    albums_view->target_index = 1;
+    step_for_seconds(&controller, 0.1f);
+    TEST_ASSERT_EQ_STR("02 / 04", albums_view->subtitle);
+
+    albums_view->scroll_position = 0.0f;
+    albums_view->target_index = 0;
+    step_for_seconds(&controller, 0.1f);
+    TEST_ASSERT_EQ_STR("01 / 04", albums_view->subtitle);
 
     /* Wider pill hits at x=142 and x=218 cycle sort; x=240 misses */
-    send_tap(&controller, 142, 325, 2000ull, &action);
+    send_tap(&controller, 142, (int32_t)LIBRARY_CRATE_SORT_BTN_Y, 2000ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_REVERSE_ALPHABETICAL,
                        library_db_get_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_ALBUMS));
-    send_tap(&controller, 218, 325, 2200ull, &action);
+    send_tap(&controller, 218, (int32_t)LIBRARY_CRATE_SORT_BTN_Y, 2200ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_LIKED_FIRST,
                        library_db_get_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_ALBUMS));
-    send_tap(&controller, 240, 325, 2400ull, &action);
+    send_tap(&controller, 240, (int32_t)LIBRARY_CRATE_SORT_BTN_Y, 2400ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_LIKED_FIRST,
                        library_db_get_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_ALBUMS));
 
@@ -557,10 +567,10 @@ static void test_albums_sort_pill_and_swipe_up_down(void) {
     library_controller_handle_touch(&controller, &short_up, &action);
     TEST_ASSERT_EQ_I32(LIB_VIEW_ALBUMS, library_controller_current_view(&controller)->kind);
 
-    /* Swipe up from lower rim (180, 298) -> (180, 240) opens Album Tracklist */
-    struct touch_event rim_down = {TOUCH_EVENT_DOWN, 180, 298, 3200ull};
-    struct touch_event rim_move = {TOUCH_EVENT_MOVE, 180, 240, 3240ull};
-    struct touch_event rim_up = {TOUCH_EVENT_UP, 180, 240, 3280ull};
+    /* Swipe up from lower rim outside pill (110, 275) -> (110, 215) opens Album Tracklist */
+    struct touch_event rim_down = {TOUCH_EVENT_DOWN, 110, 275, 3200ull};
+    struct touch_event rim_move = {TOUCH_EVENT_MOVE, 110, 215, 3240ull};
+    struct touch_event rim_up = {TOUCH_EVENT_UP, 110, 215, 3280ull};
     library_controller_handle_touch(&controller, &rim_down, &action);
     TEST_ASSERT_EQ_I32(LIB_PTR_RIM_PENDING, controller.pointer_mode);
     library_controller_handle_touch(&controller, &rim_move, &action);
