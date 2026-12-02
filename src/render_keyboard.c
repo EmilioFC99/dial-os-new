@@ -18,8 +18,8 @@ static void polar_coords(float center_x, float center_y, float radius, float ang
 
 static void draw_chevron_back_cue(const struct framebuffer_surface *surface, uint32_t color,
                                   float alpha) {
-    render_draw_line_aa(surface, 59.0f, 65.0f, 54.0f, 70.0f, 1.8f, color, alpha);
-    render_draw_line_aa(surface, 54.0f, 70.0f, 59.0f, 75.0f, 1.8f, color, alpha);
+    render_draw_line_aa(surface, 59.0f, 67.0f, 54.0f, 72.0f, 1.8f, color, alpha);
+    render_draw_line_aa(surface, 54.0f, 72.0f, 59.0f, 77.0f, 1.8f, color, alpha);
 }
 
 static void draw_shift_arrow_glyph(const struct framebuffer_surface *surface, float center_x,
@@ -96,7 +96,7 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
                           const struct appearance_palette *palette, bool is_dark) {
     draw_chevron_back_cue(surface, palette->telemetry_cyan, 0.78f);
 
-    /* Centered Row 1: Title + sharp 0 px inverse mode badge */
+    /* Centered Row 1 (y=16..32, mid 24): Title + 8 px gap + sharp 0 px inverse mode badge */
     const char *badge_text = keyboard_get_mode_badge_text(controller);
     const struct bitmap_font *title_font = font_atlas_get(FONT_STYLE_MONO_9);
     const struct bitmap_font *badge_font = font_atlas_get(FONT_STYLE_MONO_8);
@@ -106,24 +106,24 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
     }
     int32_t badge_text_width = font_atlas_measure_width(badge_font, badge_text);
     float badge_w = (float)badge_text_width + 8.0f;
-    float gap = 6.0f;
+    float gap = 8.0f;
     float total_w = (float)title_width + gap + badge_w;
     float group_left = KEYBOARD_DIAL_CENTER_X - total_w * 0.5f;
 
-    struct clip_rect title_clip = {(int32_t)group_left, 18,
-                                   (int32_t)(group_left + (float)title_width + 2.0f), 36};
+    struct clip_rect title_clip = {(int32_t)group_left, 16,
+                                   (int32_t)(group_left + (float)title_width + 2.0f), 32};
     render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_MONO_9, controller->title, group_left,
-                                        27.0f, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, &title_clip,
+                                        24.0f, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, &title_clip,
                                         palette->ink_secondary, 1.0f);
 
     float badge_x = group_left + (float)title_width + gap;
-    render_draw_filled_rect_alpha(surface, badge_x, 20.5f, badge_w, 13.0f,
+    render_draw_filled_rect_alpha(surface, badge_x, 17.5f, badge_w, 13.0f,
                                   palette->signal_highlight, 1.0f);
     render_draw_text_alpha(surface, FONT_STYLE_MONO_8, badge_text, badge_x + badge_w * 0.5f,
-                           27.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                           24.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
                            palette->signal_highlight_ink, 1.0f);
 
-    /* Centered Row 2: Live status or sector/accent telemetry inside circular bezel chord */
+    /* Centered Row 2 (y=40..48, mid 44): Live status or sector/accent telemetry */
     char status_text[64];
     uint32_t status_color = palette->ink_secondary;
     if (controller->diacritic_base_letter != '\0') {
@@ -144,15 +144,15 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
             status_color = palette->signal_highlight;
         }
     }
-    struct clip_rect status_clip = {84, 34, 276, 50};
+    struct clip_rect status_clip = {84, 36, 276, 52};
     render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_MONO_8, status_text,
-                                        KEYBOARD_DIAL_CENTER_X, 42.0f, TEXT_ALIGN_CENTER,
+                                        KEYBOARD_DIAL_CENTER_X, 44.0f, TEXT_ALIGN_CENTER,
                                         TEXT_BASELINE_MIDDLE, &status_clip, status_color, 1.0f);
 
-    /* Chamfered optical-glass text field (68, 51, 224, 38, chamfer 8) */
-    render_draw_chamfer_plate_filled_aa(surface, 68.0f, 51.0f, 224.0f, 38.0f, 8.0f,
+    /* Row 3 (y=56..88, h=32, mid 72): Chamfered optical-glass text field */
+    render_draw_chamfer_plate_filled_aa(surface, 68.0f, 56.0f, 224.0f, 32.0f, 8.0f,
                                         palette->surface, is_dark ? 0.80f : 0.86f);
-    render_draw_line_fast(surface, 78.0f, 54.0f, 282.0f, 54.0f, 0xFFFFFFFFu,
+    render_draw_line_fast(surface, 78.0f, 58.0f, 282.0f, 58.0f, 0xFFFFFFFFu,
                           is_dark ? 0.08f : 0.30f);
     uint32_t border_color = palette->hairline_strong;
     if (controller->status.is_alert) {
@@ -160,7 +160,7 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
     } else if (controller->hovered_key_index >= 0) {
         border_color = palette->signal_highlight;
     }
-    render_draw_chamfer_plate_stroked_aa(surface, 68.0f, 51.0f, 224.0f, 38.0f, 8.0f, 1.2f,
+    render_draw_chamfer_plate_stroked_aa(surface, 68.0f, 56.0f, 224.0f, 32.0f, 8.0f, 1.2f,
                                          border_color, 1.0f);
 
     /* Prepare display text (masked password or plain) + ghost hover char */
@@ -199,49 +199,49 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
         }
     }
 
-    float right_limit_x = controller->mask_password ? 244.0f : 280.0f;
-    struct clip_rect field_clip = {78, 55, (int32_t)right_limit_x, 85};
+    float right_limit_x = controller->mask_password ? 244.0f : 284.0f;
+    struct clip_rect field_clip = {76, 58, (int32_t)right_limit_x, 86};
     const struct bitmap_font *text_font = font_atlas_get(FONT_STYLE_DISPLAY_15);
 
     if (display_text[0] == '\0' && ghost_str == NULL) {
         render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_DISPLAY_13, controller->placeholder,
-                                            80.0f, 70.0f, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE,
+                                            76.0f, 72.0f, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE,
                                             &field_clip, palette->ink_secondary, 0.72f);
-        float cursor_x = 80.0f;
+        float cursor_x = 76.0f;
         bool blink_on = (fmodf(controller->elapsed_seconds, 0.66f) < 0.36f);
         if (blink_on || controller->commit_flash_remaining_seconds > 0.0f) {
-            render_draw_filled_rect_alpha(surface, cursor_x, 60.5f, 9.0f, 19.0f,
+            render_draw_filled_rect_alpha(surface, cursor_x, 63.0f, 8.0f, 18.0f,
                                           palette->signal_highlight, 1.0f);
         }
     } else {
         int32_t text_width = font_atlas_measure_width(text_font, display_text);
-        int32_t ghost_width = (ghost_str != NULL) ? 15 : 11;
-        float available_width = right_limit_x - 80.0f;
-        float cursor_x = 80.0f + (float)text_width + 2.0f;
+        int32_t ghost_width = (ghost_str != NULL) ? 15 : 10;
+        float available_width = right_limit_x - 76.0f;
+        float cursor_x = 76.0f + (float)text_width + 2.0f;
         if ((float)(text_width + ghost_width + 2) > available_width) {
             float end_x = right_limit_x - (float)ghost_width - 2.0f;
             render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_DISPLAY_15, display_text, end_x,
-                                                70.0f, TEXT_ALIGN_RIGHT, TEXT_BASELINE_MIDDLE,
+                                                72.0f, TEXT_ALIGN_RIGHT, TEXT_BASELINE_MIDDLE,
                                                 &field_clip, palette->ink_primary, 1.0f);
             cursor_x = end_x + 2.0f;
         } else {
             render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_DISPLAY_15, display_text,
-                                                80.0f, 70.0f, TEXT_ALIGN_LEFT,
+                                                76.0f, 72.0f, TEXT_ALIGN_LEFT,
                                                 TEXT_BASELINE_MIDDLE, &field_clip,
                                                 palette->ink_primary, 1.0f);
         }
 
         if (ghost_str != NULL) {
-            render_draw_filled_rect_alpha(surface, cursor_x, 60.5f, 15.0f, 19.0f,
+            render_draw_filled_rect_alpha(surface, cursor_x, 63.0f, 15.0f, 18.0f,
                                           palette->signal_highlight, 1.0f);
             render_draw_text_alpha(surface, FONT_STYLE_DISPLAY_13, ghost_str, cursor_x + 7.5f,
-                                   70.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                                   72.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
                                    palette->signal_highlight_ink, 1.0f);
         } else if (controller->commit_flash_remaining_seconds > 0.0f) {
-            render_draw_filled_rect_alpha(surface, cursor_x, 60.5f, 11.0f, 19.0f,
+            render_draw_filled_rect_alpha(surface, cursor_x, 63.0f, 10.0f, 18.0f,
                                           palette->ink_primary, 1.0f);
         } else if (fmodf(controller->elapsed_seconds, 0.66f) < 0.36f) {
-            render_draw_filled_rect_alpha(surface, cursor_x, 60.5f, 9.0f, 19.0f,
+            render_draw_filled_rect_alpha(surface, cursor_x, 63.0f, 8.0f, 18.0f,
                                           palette->signal_highlight, 1.0f);
         }
     }
@@ -249,17 +249,17 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
     if (controller->mask_password) {
         uint32_t eye_color =
             controller->password_revealed ? palette->telemetry_cyan : palette->ink_secondary;
-        render_draw_stroked_rect_alpha(surface, 248.0f, 62.0f, 34.0f, 16.0f, 1.0f, eye_color,
+        render_draw_stroked_rect_alpha(surface, 248.0f, 64.0f, 34.0f, 16.0f, 1.0f, eye_color,
                                        1.0f);
         render_draw_text_alpha(surface, FONT_STYLE_MONO_8,
-                               controller->password_revealed ? "SHOW" : "HIDE", 265.0f, 70.0f,
+                               controller->password_revealed ? "SHOW" : "HIDE", 265.0f, 72.0f,
                                TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, eye_color, 1.0f);
     }
 
-    /* +-capped hairline divider at Y = 98 */
-    render_draw_line_fast(surface, 56.0f, 98.0f, 304.0f, 98.0f, palette->hairline_strong, 1.0f);
-    render_draw_crosshair_mark(surface, 56.0f, 98.0f, 3.0f, 1.2f, palette->telemetry_cyan, 1.0f);
-    render_draw_crosshair_mark(surface, 304.0f, 98.0f, 3.0f, 1.2f, palette->telemetry_cyan, 1.0f);
+    /* +-capped hairline divider at Y = 96 (3 * 32) */
+    render_draw_line_fast(surface, 56.0f, 96.0f, 304.0f, 96.0f, palette->hairline_strong, 1.0f);
+    render_draw_crosshair_mark(surface, 56.0f, 96.0f, 3.0f, 1.2f, palette->telemetry_cyan, 1.0f);
+    render_draw_crosshair_mark(surface, 304.0f, 96.0f, 3.0f, 1.2f, palette->telemetry_cyan, 1.0f);
 }
 
 static void draw_outer_sectors(const struct framebuffer_surface *surface,
@@ -400,7 +400,7 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
         }
     }
 
-    /* Center Confirm Octagon */
+    /* Center Confirm Circle (uniform 8 px concentric moat to utility ring) */
     bool confirm_ready = controller->status.is_valid;
     bool confirm_pressed = (controller->pressed_utility == KEYBOARD_UTIL_CONFIRM);
     uint32_t confirm_fill = confirm_ready ? palette->signal_highlight : palette->surface;
@@ -409,15 +409,11 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
     uint32_t confirm_ink =
         confirm_ready ? palette->signal_highlight_ink : palette->ink_secondary;
 
-    float oct_size = KEYBOARD_CONFIRM_RADIUS * 2.0f;
-    render_draw_chamfer_plate_filled_aa(
-        surface, KEYBOARD_UTILITY_CENTER_X - KEYBOARD_CONFIRM_RADIUS,
-        KEYBOARD_UTILITY_CENTER_Y - KEYBOARD_CONFIRM_RADIUS, oct_size, oct_size, 10.0f,
-        confirm_fill, confirm_alpha);
-    render_draw_chamfer_plate_stroked_aa(
-        surface, KEYBOARD_UTILITY_CENTER_X - KEYBOARD_CONFIRM_RADIUS,
-        KEYBOARD_UTILITY_CENTER_Y - KEYBOARD_CONFIRM_RADIUS, oct_size, oct_size, 10.0f,
-        confirm_ready ? 1.8f : 1.2f, confirm_stroke, 1.0f);
+    render_draw_filled_circle_aa(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
+                                 KEYBOARD_CONFIRM_RADIUS, confirm_fill, confirm_alpha);
+    render_draw_arc_aa(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
+                       KEYBOARD_CONFIRM_RADIUS, confirm_ready ? 1.8f : 1.2f, 0.0f,
+                       FULL_CIRCLE_RADIANS, confirm_stroke, 1.0f);
 
     render_draw_line_aa(surface, KEYBOARD_UTILITY_CENTER_X - 9.0f, KEYBOARD_UTILITY_CENTER_Y + 1.0f,
                         KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f, 3.0f,
@@ -443,14 +439,14 @@ static void draw_active_bloom(const struct framebuffer_surface *surface,
         uint32_t stroke_color = is_hovered ? palette->signal_highlight : palette->hairline_strong;
 
         render_draw_chamfer_plate_filled_aa(surface, rect->x, rect->y, rect->width, rect->height,
-                                            9.0f, fill_color, fill_alpha);
+                                            4.0f, fill_color, fill_alpha);
         if (!is_hovered) {
-            render_draw_line_fast(surface, rect->x + 10.0f, rect->y + 4.0f,
-                                  rect->x + rect->width - 10.0f, rect->y + 4.0f, 0xFFFFFFFFu,
+            render_draw_line_fast(surface, rect->x + 8.0f, rect->y + 4.0f,
+                                  rect->x + rect->width - 8.0f, rect->y + 4.0f, 0xFFFFFFFFu,
                                   is_dark ? 0.08f : 0.32f);
         }
         render_draw_chamfer_plate_stroked_aa(surface, rect->x, rect->y, rect->width, rect->height,
-                                             9.0f, is_hovered ? 2.0f : 1.2f, stroke_color, 1.0f);
+                                             4.0f, is_hovered ? 2.0f : 1.2f, stroke_color, 1.0f);
         if (is_hovered) {
             render_draw_rect_corner_brackets(surface, rect->x - 2.0f, rect->y - 2.0f,
                                              rect->width + 4.0f, rect->height + 4.0f, 7.0f, 1.8f,
@@ -491,13 +487,13 @@ void render_draw_keyboard_frame(const struct framebuffer_surface *surface,
 
     /* Subtle elliptical caustic center glow behind Confirm spindle */
     render_draw_filled_ellipse_aa(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
-                                  82.0f, 66.0f, 0.0f, palette->signal_highlight,
+                                  76.0f, 62.0f, 0.0f, palette->signal_highlight,
                                   is_dark ? 0.055f : 0.065f);
 
     /* Top 48-tick perimeter accents */
     for (uint32_t tick_index = 0u; tick_index < 48u; tick_index++) {
         float tick_deg = -90.0f + (float)tick_index * 7.5f;
-        if (tick_deg > -28.0f && tick_deg < 208.0f) {
+        if (tick_deg > -24.0f && tick_deg < 204.0f) {
             continue;
         }
         bool is_major = (tick_index % 6u == 0u);

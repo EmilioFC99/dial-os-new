@@ -69,7 +69,7 @@ static void sector_center_coords(int32_t sector_index, int32_t *x_out, int32_t *
     float mid_deg = KEYBOARD_OUTER_START_DEG -
                     ((float)sector_index + 0.5f) * KEYBOARD_OUTER_SECTOR_SPAN_DEG;
     float radians = mid_deg * (3.14159265359f / 180.0f);
-    float radius = 136.0f;
+    float radius = 144.0f;
     *x_out = (int32_t)lroundf(KEYBOARD_DIAL_CENTER_X + radius * cosf(radians));
     *y_out = (int32_t)lroundf(KEYBOARD_DIAL_CENTER_Y + radius * sinf(radians));
 }

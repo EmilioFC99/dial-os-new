@@ -279,7 +279,7 @@ static enum keyboard_utility_id hit_test_utility_control(int32_t pointer_x, int3
 }
 
 static bool is_point_in_text_field(int32_t pointer_x, int32_t pointer_y) {
-    return pointer_x >= 68 && pointer_x <= 292 && pointer_y >= 51 && pointer_y <= 89;
+    return pointer_x >= 68 && pointer_x <= 292 && pointer_y >= 56 && pointer_y <= 88;
 }
 
 static void reset_bloom_and_pointer(struct keyboard_controller *controller) {
@@ -793,8 +793,8 @@ uint32_t keyboard_get_bloom_rects(uint32_t key_count, struct keyboard_rect rects
         return 0u;
     }
     if (key_count == 1u) {
-        float key_width = 84.0f;
-        float key_height = 60.0f;
+        float key_width = 80.0f;
+        float key_height = 56.0f;
         rects_out[0] = (struct keyboard_rect){
             KEYBOARD_BLOOM_CENTER_X - key_width * 0.5f,
             KEYBOARD_BLOOM_CENTER_Y - key_height * 0.5f,
@@ -804,8 +804,8 @@ uint32_t keyboard_get_bloom_rects(uint32_t key_count, struct keyboard_rect rects
         return 1u;
     }
     if (key_count == 4u) {
-        float key_width = 64.0f;
-        float key_height = 56.0f;
+        float key_width = 56.0f;
+        float key_height = 48.0f;
         float gap = 8.0f;
         float start_x = KEYBOARD_BLOOM_CENTER_X - key_width - gap * 0.5f;
         float start_y = KEYBOARD_BLOOM_CENTER_Y - key_height - gap * 0.5f;
@@ -819,8 +819,8 @@ uint32_t keyboard_get_bloom_rects(uint32_t key_count, struct keyboard_rect rects
         return 4u;
     }
     if (key_count == 3u) {
-        float key_width = 68.0f;
-        float key_height = 58.0f;
+        float key_width = 60.0f;
+        float key_height = 48.0f;
         float gap = 8.0f;
         float top_start_x = KEYBOARD_BLOOM_CENTER_X - key_width - gap * 0.5f;
         float start_y = KEYBOARD_BLOOM_CENTER_Y - key_height - gap * 0.5f;
