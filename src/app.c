@@ -2,6 +2,7 @@
 
 #include "constants.h"
 #include "render_home.h"
+#include "render_keyboard.h"
 #include "render_now_playing.h"
 
 #include <errno.h>
@@ -366,7 +367,9 @@ static void render_home_screen(struct app_runtime *runtime) {
     if (!runtime->platform->display_acquire_surface(runtime->platform->context, &surface)) {
         return;
     }
-    if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
+    if (runtime->keyboard.active) {
+        render_draw_keyboard_frame(&surface, &runtime->keyboard, runtime->appearance_mode);
+    } else if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
         render_draw_now_playing_frame(&surface, &runtime->now_playing, &runtime->library_covers,
                                       runtime->appearance_mode);
     } else {
@@ -625,8 +628,138 @@ static void maybe_restore_playback_state(struct app_runtime *runtime, uint64_t n
                     (unsigned)runtime->playback.elapsed_ms);
 }
 
+static void app_playlist_keyboard_on_change(void *user_data, const char *text,
+                                            struct keyboard_status *status_out) {
+    struct app_runtime *runtime = (struct app_runtime *)user_data;
+    if (status_out == NULL) {
+        return;
+    }
+    size_t codepoints = keyboard_utf8_codepoint_count(text);
+    const char *trimmed = text != NULL ? text : "";
+    while (*trimmed == ' ') {
+        trimmed++;
+    }
+    if (trimmed[0] == '\0') {
+        status_out->is_valid = false;
+        status_out->is_alert = false;
+        snprintf(status_out->message, sizeof(status_out->message), "%zu / %u", codepoints,
+                 (unsigned)KEYBOARD_DEFAULT_MAX_LENGTH);
+        return;
+    }
+    int64_t exclude_id =
+        (runtime != NULL && runtime->keyboard_purpose == APP_KBD_RENAME_PLAYLIST)
+            ? runtime->keyboard_target_id
+            : 0;
+    if (runtime != NULL &&
+        library_db_playlist_name_exists(&runtime->library_db, trimmed, exclude_id)) {
+        status_out->is_valid = false;
+        status_out->is_alert = true;
+        snprintf(status_out->message, sizeof(status_out->message), "NAME ALREADY EXISTS");
+        return;
+    }
+    status_out->is_valid = true;
+    status_out->is_alert = false;
+    snprintf(status_out->message, sizeof(status_out->message), "%zu / %u", codepoints,
+             (unsigned)KEYBOARD_DEFAULT_MAX_LENGTH);
+}
+
+static void app_playlist_keyboard_on_confirm(void *user_data, const char *text) {
+    struct app_runtime *runtime = (struct app_runtime *)user_data;
+    if (runtime == NULL || text == NULL || text[0] == '\0') {
+        return;
+    }
+    uint64_t now_ns = runtime->platform->monotonic_ns(runtime->platform->context);
+    if (runtime->keyboard_purpose == APP_KBD_CREATE_PLAYLIST) {
+        int64_t new_id = 0;
+        if (library_db_create_playlist(&runtime->library_db, text, 0, &new_id)) {
+            library_controller_refresh_catalog_views(&runtime->library);
+            char toast[64];
+            snprintf(toast, sizeof(toast), "CREATED %s", text);
+            library_controller_show_toast(&runtime->library, toast);
+        }
+    } else if (runtime->keyboard_purpose == APP_KBD_RENAME_PLAYLIST) {
+        int64_t playlist_id = runtime->keyboard_target_id;
+        if (library_db_rename_playlist(&runtime->library_db, playlist_id, text)) {
+            library_controller_refresh_catalog_views(&runtime->library);
+            struct playback_engine_effects effects;
+            playback_engine_on_playlist_mutated(&runtime->playback, playlist_id, false, &effects);
+            execute_playback_effects(runtime, &effects, now_ns);
+            char toast[64];
+            snprintf(toast, sizeof(toast), "RENAMED TO %s", text);
+            library_controller_show_toast(&runtime->library, toast);
+        }
+    } else if (runtime->keyboard_purpose == APP_KBD_CREATE_PLAYLIST_AND_ADD_TRACK) {
+        int64_t new_id = 0;
+        int64_t track_id = runtime->keyboard_target_id;
+        if (library_db_create_playlist(&runtime->library_db, text, 0, &new_id) && new_id > 0) {
+            bool added = false;
+            (void)library_db_toggle_track_in_playlist(&runtime->library_db, new_id, track_id,
+                                                      &added);
+            library_controller_refresh_catalog_views(&runtime->library);
+            char toast[64];
+            snprintf(toast, sizeof(toast), "ADDED TO %s", text);
+            if (runtime->keyboard_return_to_now_playing) {
+                now_playing_controller_refresh_playlist_picker(&runtime->now_playing);
+                now_playing_controller_show_toast(&runtime->now_playing, toast);
+            } else {
+                library_controller_refresh_playlist_picker(&runtime->library);
+                library_controller_show_toast(&runtime->library, toast);
+            }
+        }
+    }
+    runtime->keyboard_purpose = APP_KBD_NONE;
+    runtime->keyboard_target_id = 0;
+    runtime->keyboard_return_to_now_playing = false;
+}
+
+static void app_playlist_keyboard_on_cancel(void *user_data) {
+    struct app_runtime *runtime = (struct app_runtime *)user_data;
+    if (runtime == NULL) {
+        return;
+    }
+    runtime->keyboard_purpose = APP_KBD_NONE;
+    runtime->keyboard_target_id = 0;
+    runtime->keyboard_return_to_now_playing = false;
+}
+
+static void app_open_playlist_keyboard(struct app_runtime *runtime,
+                                       enum app_keyboard_purpose purpose, int64_t target_id,
+                                       const char *initial_text, bool return_to_now_playing) {
+    if (runtime == NULL) {
+        return;
+    }
+    runtime->keyboard_purpose = purpose;
+    runtime->keyboard_target_id = target_id;
+    runtime->keyboard_return_to_now_playing = return_to_now_playing;
+
+    struct keyboard_config config = {
+        .title = (purpose == APP_KBD_RENAME_PLAYLIST) ? "RENAME PLAYLIST" : "NEW PLAYLIST",
+        .initial_text = initial_text != NULL ? initial_text : "",
+        .placeholder = "Playlist name...",
+        .max_length = KEYBOARD_DEFAULT_MAX_LENGTH,
+        .mask_password = false,
+        .trim_on_confirm = true,
+        .initial_mode = (purpose == APP_KBD_RENAME_PLAYLIST) ? KEYBOARD_MODE_ALPHA_LOWER
+                                                             : KEYBOARD_MODE_ALPHA_SHIFT,
+        .user_data = runtime,
+        .on_change = app_playlist_keyboard_on_change,
+        .on_confirm = app_playlist_keyboard_on_confirm,
+        .on_cancel = app_playlist_keyboard_on_cancel,
+    };
+    keyboard_controller_open(&runtime->keyboard, &config);
+}
+
 static void handle_now_playing_action(struct app_runtime *runtime,
                                       enum now_playing_action_kind np_action) {
+    if (np_action == NP_ACTION_CREATE_PLAYLIST_FOR_TRACK) {
+        int64_t track_id =
+            runtime->playback.has_active_track ? runtime->playback.active_track.track_id : 0;
+        if (track_id > 0) {
+            app_open_playlist_keyboard(runtime, APP_KBD_CREATE_PLAYLIST_AND_ADD_TRACK, track_id, "",
+                                       true);
+        }
+        return;
+    }
     if (np_action == NP_ACTION_EXIT) {
         runtime->home.vinyl_rotation_radians = runtime->now_playing.vinyl_rotation_radians;
         runtime->library.vinyl_rotation_radians = runtime->now_playing.vinyl_rotation_radians;
@@ -966,6 +1099,7 @@ void app_initialize(struct app_runtime *runtime, const struct platform_operation
     now_playing_media_initialize(&runtime->now_playing_media, &runtime->library_db);
     now_playing_controller_initialize(&runtime->now_playing, &runtime->playback,
                                       &runtime->library_db, &runtime->now_playing_media);
+    keyboard_controller_initialize(&runtime->keyboard);
     if (platform->probe_hardware_status != NULL) {
         platform->probe_hardware_status(platform->context, &runtime->hardware);
     }
@@ -1345,6 +1479,10 @@ void app_handle_touch_event(struct app_runtime *runtime, const struct touch_even
     }
 
     if (runtime->state == UI_STATE_HOME) {
+        if (runtime->keyboard.active) {
+            keyboard_controller_handle_touch(&runtime->keyboard, event);
+            return;
+        }
         if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
             uint64_t now_ns = runtime->platform->monotonic_ns(runtime->platform->context);
             struct playback_engine_effects effects;
@@ -1408,6 +1546,21 @@ void app_handle_touch_event(struct app_runtime *runtime, const struct touch_even
             } else if (action.kind == LIBRARY_ACTION_EXIT_TO_HOME) {
                 runtime->home.vinyl_rotation_radians = runtime->library.vinyl_rotation_radians;
                 home_controller_return_from_shell(&runtime->home, HOME_APP_LIBRARY);
+            } else if (action.kind == LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_PLAYLIST) {
+                app_open_playlist_keyboard(runtime, APP_KBD_CREATE_PLAYLIST, 0, "", false);
+            } else if (action.kind == LIBRARY_ACTION_OPEN_KEYBOARD_RENAME_PLAYLIST) {
+                app_open_playlist_keyboard(runtime, APP_KBD_RENAME_PLAYLIST,
+                                           action.keyboard_target_id, action.keyboard_initial_text,
+                                           false);
+            } else if (action.kind == LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_FOR_TRACK) {
+                app_open_playlist_keyboard(runtime, APP_KBD_CREATE_PLAYLIST_AND_ADD_TRACK,
+                                           action.keyboard_target_id, "", false);
+            }
+            if (action.mutated_playlist_id > 0) {
+                struct playback_engine_effects effects;
+                playback_engine_on_playlist_mutated(&runtime->playback, action.mutated_playlist_id,
+                                                    false, &effects);
+                execute_playback_effects(runtime, &effects, now_ns);
             }
             if (action.favorite_mutated) {
                 struct playback_engine_effects effects;
@@ -1739,7 +1892,9 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                 }
             }
             uint32_t cover_ms = 0u;
-            if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
+            if (runtime->keyboard.active) {
+                keyboard_controller_step(&runtime->keyboard, delta_seconds);
+            } else if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
                 struct playback_engine_effects effects;
                 bool volume_changed = false;
                 enum now_playing_action_kind np_action = NP_ACTION_NONE;
@@ -1774,6 +1929,14 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                     struct playback_engine_effects effects;
                     playback_engine_on_playlist_mutated(&runtime->playback, deleted_playlist_id,
                                                         true, &effects);
+                    execute_playback_effects(runtime, &effects, now_ns);
+                }
+                int64_t mutated_playlist_id =
+                    library_controller_take_mutated_playlist_id(&runtime->library);
+                if (mutated_playlist_id > 0) {
+                    struct playback_engine_effects effects;
+                    playback_engine_on_playlist_mutated(&runtime->playback, mutated_playlist_id,
+                                                        false, &effects);
                     execute_playback_effects(runtime, &effects, now_ns);
                 }
                 runtime->home.vinyl_rotation_radians = runtime->library.vinyl_rotation_radians;

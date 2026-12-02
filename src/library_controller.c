@@ -196,6 +196,185 @@ int32_t library_resolve_sort_wheel_hovered_mode(float anchor_x, float anchor_y, 
                                                             false);
 }
 
+bool library_hit_test_bottom_arc_left(int32_t touch_x, int32_t touch_y) {
+    float delta_x = (float)touch_x - (float)SCREEN_CENTER_X;
+    float delta_y = (float)touch_y - (float)SCREEN_CENTER_Y;
+    float radius = hypotf(delta_x, delta_y);
+    if (radius < 144.0f || radius > 180.0f) {
+        return false;
+    }
+    float deg = atan2f(delta_y, delta_x) * (180.0f / 3.14159265359f);
+    return (deg >= 91.0f && deg <= 135.0f);
+}
+
+bool library_hit_test_bottom_arc_right(int32_t touch_x, int32_t touch_y) {
+    float delta_x = (float)touch_x - (float)SCREEN_CENTER_X;
+    float delta_y = (float)touch_y - (float)SCREEN_CENTER_Y;
+    float radius = hypotf(delta_x, delta_y);
+    if (radius < 144.0f || radius > 180.0f) {
+        return false;
+    }
+    float deg = atan2f(delta_y, delta_x) * (180.0f / 3.14159265359f);
+    return (deg >= 45.0f && deg <= 89.0f);
+}
+
+int32_t library_hit_test_top_arc_tab(int32_t touch_x, int32_t touch_y) {
+    float delta_x = (float)touch_x - (float)SCREEN_CENTER_X;
+    float delta_y = (float)touch_y - (float)SCREEN_CENTER_Y;
+    float radius = hypotf(delta_x, delta_y);
+    if (radius < 144.0f || radius > 180.0f) {
+        return -1;
+    }
+    float deg = atan2f(delta_y, delta_x) * (180.0f / 3.14159265359f);
+    if (deg < 0.0f) {
+        deg += 360.0f;
+    }
+    if (deg >= 224.0f && deg < 270.0f) {
+        return 0;
+    }
+    if (deg >= 270.0f && deg <= 316.0f) {
+        return 1;
+    }
+    return -1;
+}
+
+static bool id_list_contains(const int64_t *ids, uint32_t count, int64_t target_id) {
+    for (uint32_t idx = 0u; idx < count; idx++) {
+        if (ids[idx] == target_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void id_list_push(int64_t **ids_ptr, uint32_t *count_ptr, uint32_t *capacity_ptr,
+                         int64_t value) {
+    if (id_list_contains(*ids_ptr, *count_ptr, value)) {
+        return;
+    }
+    if (*count_ptr >= *capacity_ptr) {
+        uint32_t next_cap = (*capacity_ptr == 0u) ? 64u : (*capacity_ptr * 2u);
+        int64_t *grown = realloc(*ids_ptr, next_cap * sizeof(int64_t));
+        if (grown == NULL) {
+            return;
+        }
+        *ids_ptr = grown;
+        *capacity_ptr = next_cap;
+    }
+    (*ids_ptr)[(*count_ptr)++] = value;
+}
+
+static void id_list_remove(int64_t *ids, uint32_t *count_ptr, int64_t value) {
+    for (uint32_t idx = 0u; idx < *count_ptr; idx++) {
+        if (ids[idx] == value) {
+            ids[idx] = ids[*count_ptr - 1u];
+            (*count_ptr)--;
+            return;
+        }
+    }
+}
+
+bool library_edit_is_in_base(const struct library_controller *controller, int64_t track_id) {
+    if (controller == NULL || controller->edit_base_ids == NULL) {
+        return false;
+    }
+    return id_list_contains(controller->edit_base_ids, controller->edit_base_count, track_id);
+}
+
+bool library_edit_is_in_staged(const struct library_controller *controller, int64_t track_id) {
+    if (controller == NULL || controller->edit_staged_ids == NULL) {
+        return false;
+    }
+    return id_list_contains(controller->edit_staged_ids, controller->edit_staged_count, track_id);
+}
+
+void library_edit_compute_diff(const struct library_controller *controller, uint32_t *added_out,
+                               uint32_t *removed_out) {
+    uint32_t added = 0u;
+    uint32_t removed = 0u;
+    if (controller != NULL) {
+        for (uint32_t idx = 0u; idx < controller->edit_staged_count; idx++) {
+            if (!id_list_contains(controller->edit_base_ids, controller->edit_base_count,
+                                  controller->edit_staged_ids[idx])) {
+                added++;
+            }
+        }
+        for (uint32_t idx = 0u; idx < controller->edit_base_count; idx++) {
+            if (!id_list_contains(controller->edit_staged_ids, controller->edit_staged_count,
+                                  controller->edit_base_ids[idx])) {
+                removed++;
+            }
+        }
+    }
+    if (added_out != NULL) {
+        *added_out = added;
+    }
+    if (removed_out != NULL) {
+        *removed_out = removed;
+    }
+}
+
+static void free_edit_buffers(struct library_controller *controller) {
+    if (controller == NULL) {
+        return;
+    }
+    free(controller->edit_base_ids);
+    free(controller->edit_staged_ids);
+    free(controller->edit_in_mix_rows);
+    controller->edit_base_ids = NULL;
+    controller->edit_staged_ids = NULL;
+    controller->edit_in_mix_rows = NULL;
+    controller->edit_base_count = 0u;
+    controller->edit_base_capacity = 0u;
+    controller->edit_staged_count = 0u;
+    controller->edit_staged_capacity = 0u;
+    controller->edit_in_mix_count = 0u;
+    controller->edit_save_confirm_open = false;
+    controller->edit_save_confirm_progress = 0.0f;
+    controller->edit_save_hold_progress = 0.0f;
+}
+
+static void rebuild_edit_in_mix_rows(struct library_controller *controller) {
+    if (controller == NULL || controller->database == NULL) {
+        return;
+    }
+    free(controller->edit_in_mix_rows);
+    controller->edit_in_mix_rows = NULL;
+    controller->edit_in_mix_count = 0u;
+
+    uint32_t max_rows = controller->edit_base_count + controller->edit_staged_count;
+    if (max_rows == 0u) {
+        return;
+    }
+    struct library_db_row *rows = calloc(max_rows, sizeof(struct library_db_row));
+    if (rows == NULL) {
+        return;
+    }
+
+    struct library_db_collection all_tracks = {LIBRARY_DB_COLLECTION_TRACKS_ALL, 0};
+    uint32_t total_tracks = library_db_count(controller->database, &all_tracks);
+    uint32_t offset = 0u;
+    uint32_t written = 0u;
+    while (offset < total_tracks && written < max_rows) {
+        struct library_db_row batch[64];
+        uint32_t fetched = library_db_fetch_window(controller->database, &all_tracks,
+                                                   controller->edit_sort_mode, offset, 64u, batch);
+        if (fetched == 0u) {
+            break;
+        }
+        for (uint32_t idx = 0u; idx < fetched && written < max_rows; idx++) {
+            int64_t tid = batch[idx].id;
+            if (id_list_contains(controller->edit_base_ids, controller->edit_base_count, tid) ||
+                id_list_contains(controller->edit_staged_ids, controller->edit_staged_count, tid)) {
+                rows[written++] = batch[idx];
+            }
+        }
+        offset += fetched;
+    }
+    controller->edit_in_mix_rows = rows;
+    controller->edit_in_mix_count = written;
+}
+
 enum library_sort_mode library_controller_effective_sort_mode(
     const struct library_controller *controller, const struct library_view_frame *view) {
     if (controller == NULL || view == NULL) {
@@ -203,6 +382,15 @@ enum library_sort_mode library_controller_effective_sort_mode(
     }
     if (view->kind == LIB_VIEW_ARTISTS) {
         return controller->artist_sort_mode;
+    }
+    if (view->kind == LIB_VIEW_PLAYLISTS) {
+        return controller->playlists_sort_mode;
+    }
+    if (view->kind == LIB_VIEW_EDIT_SONGS) {
+        return controller->edit_sort_mode;
+    }
+    if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST) {
+        return controller->playlist_detail_sort_mode;
     }
     if (view->kind == LIB_VIEW_ALBUMS) {
         enum library_sort_mode sort_mode = controller->album_sort_mode;
@@ -225,7 +413,8 @@ static uint32_t view_max_scroll(const struct library_view_frame *view) {
         return view->item_count > 1u ? (view->item_count - 1u) : 0u;
     }
     if (view->kind == LIB_VIEW_ARTISTS || view->kind == LIB_VIEW_GENRES ||
-        view->kind == LIB_VIEW_PLAYLISTS || view->kind == LIB_VIEW_TRACKS) {
+        view->kind == LIB_VIEW_PLAYLISTS || view->kind == LIB_VIEW_TRACKS ||
+        view->kind == LIB_VIEW_EDIT_SONGS) {
         return view->item_count > LIBRARY_LIST_FULL_SLOTS
                    ? (view->item_count - LIBRARY_LIST_FULL_SLOTS)
                    : 0u;
@@ -334,7 +523,8 @@ static void swap_ready_prefetch_window(struct library_controller *controller) {
 static void maybe_schedule_viewport_prefetch(struct library_controller *controller,
                                              const struct library_view_frame *view) {
     if (controller == NULL || controller->database == NULL || view == NULL ||
-        view->kind == LIB_VIEW_HUB || view->kind == LIB_VIEW_EMPTY || view->item_count == 0u) {
+        view->kind == LIB_VIEW_HUB || view->kind == LIB_VIEW_EMPTY || view->item_count == 0u ||
+        (view->kind == LIB_VIEW_EDIT_SONGS && controller->edit_tab_in_mix)) {
         return;
     }
     int32_t center_idx = (int32_t)lroundf(view->scroll_position);
@@ -400,7 +590,8 @@ static void load_initial_viewport_sync(struct library_controller *controller,
     pthread_mutex_unlock(&controller->prefetch_mutex);
 
     if (controller->database == NULL || view == NULL || view->kind == LIB_VIEW_HUB ||
-        view->kind == LIB_VIEW_EMPTY || view->item_count == 0u) {
+        view->kind == LIB_VIEW_EMPTY || view->item_count == 0u ||
+        (view->kind == LIB_VIEW_EDIT_SONGS && controller->edit_tab_in_mix)) {
         return;
     }
     uint32_t start = compute_window_start_for_scroll(view->item_count, view->scroll_position);
@@ -413,7 +604,17 @@ static void load_initial_viewport_sync(struct library_controller *controller,
 
 const struct library_db_row *library_controller_get_row(const struct library_controller *controller,
                                                         uint32_t item_index) {
-    if (controller == NULL || item_index < controller->viewport_start) {
+    if (controller == NULL) {
+        return NULL;
+    }
+    const struct library_view_frame *view = library_controller_current_view(controller);
+    if (view != NULL && view->kind == LIB_VIEW_EDIT_SONGS && controller->edit_tab_in_mix) {
+        if (item_index >= controller->edit_in_mix_count) {
+            return NULL;
+        }
+        return &controller->edit_in_mix_rows[item_index];
+    }
+    if (item_index < controller->viewport_start) {
         return NULL;
     }
     uint32_t local_index = item_index - controller->viewport_start;
@@ -480,8 +681,22 @@ static void populate_view_from_db(struct library_controller *controller,
             view->collection.kind = LIBRARY_DB_COLLECTION_PLAYLISTS;
             view->collection.context_id = 0;
             view->item_count = library_db_count(controller->database, &view->collection);
-            snprintf(view->subtitle, sizeof(view->subtitle),
-                     "%u MIXES \xC2\xB7 HOLD ROW TO MANAGE", (unsigned)view->item_count);
+            snprintf(view->subtitle, sizeof(view->subtitle), "%u MIXES",
+                     (unsigned)view->item_count);
+            break;
+        case LIB_VIEW_EDIT_SONGS:
+            view->collection.kind = LIBRARY_DB_COLLECTION_TRACKS_ALL;
+            view->collection.context_id = 0;
+            if (controller->edit_tab_in_mix) {
+                rebuild_edit_in_mix_rows(controller);
+                view->item_count = controller->edit_in_mix_count;
+            } else {
+                view->item_count = library_db_count(controller->database, &view->collection);
+            }
+            (void)library_db_get_playlist_name(controller->database, controller->edit_playlist_id,
+                                               controller->edit_playlist_name,
+                                               sizeof(controller->edit_playlist_name));
+            snprintf(view->title, sizeof(view->title), "%s", controller->edit_playlist_name);
             break;
         case LIB_VIEW_TRACKS:
             if (view->source_type == LIB_TRACKS_ALL) {
@@ -502,6 +717,13 @@ static void populate_view_from_db(struct library_controller *controller,
             } else {
                 view->collection.kind = LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST;
                 view->collection.context_id = view->context_id;
+                controller->playlist_detail_sort_mode =
+                    library_db_get_playlist_sort_mode(controller->database, view->context_id);
+                char fresh_name[LIBRARY_DB_ROW_TEXT_BYTES];
+                if (library_db_get_playlist_name(controller->database, view->context_id, fresh_name,
+                                                 sizeof(fresh_name))) {
+                    snprintf(view->title, sizeof(view->title), "%s", fresh_name);
+                }
             }
             view->item_count = library_db_count(controller->database, &view->collection);
             if (view->source_type == LIB_TRACKS_ALL) {
@@ -514,7 +736,7 @@ static void populate_view_from_db(struct library_controller *controller,
                 snprintf(view->subtitle, sizeof(view->subtitle), "%u TRACKS",
                          (unsigned)view->item_count);
             } else if (view->source_type == LIB_TRACKS_PLAYLIST) {
-                snprintf(view->subtitle, sizeof(view->subtitle), "%u TRACKS \xC2\xB7 MIX",
+                snprintf(view->subtitle, sizeof(view->subtitle), "%u TRACKS",
                          (unsigned)view->item_count);
             }
             break;
@@ -595,6 +817,7 @@ static void sync_cached_db_metadata(struct library_controller *controller) {
         memset(&controller->counts, 0, sizeof(controller->counts));
         controller->album_sort_mode = LIBRARY_SORT_ALPHABETICAL;
         controller->artist_sort_mode = LIBRARY_SORT_ALPHABETICAL;
+        controller->playlists_sort_mode = LIBRARY_SORT_ALPHABETICAL;
         return;
     }
     (void)library_db_read_counts(controller->database, &controller->counts);
@@ -602,6 +825,11 @@ static void sync_cached_db_metadata(struct library_controller *controller) {
         library_db_get_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_ALBUMS);
     controller->artist_sort_mode =
         library_db_get_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_ARTISTS);
+    controller->playlists_sort_mode =
+        library_db_get_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_PLAYLISTS);
+    if (controller->playlists_sort_mode == LIBRARY_SORT_LIKED_FIRST) {
+        controller->playlists_sort_mode = LIBRARY_SORT_ALPHABETICAL;
+    }
 }
 
 void library_controller_initialize(struct library_controller *controller,
@@ -626,6 +854,9 @@ void library_controller_initialize(struct library_controller *controller,
     controller->active_rim_slice = -1;
     controller->sort_wheel_hovered_slot = -1;
     controller->playlist_sheet_pressed_button = -1;
+    controller->quick_action_pressed_button = -1;
+    controller->playlist_picker_pressed_row = -1;
+    controller->playlist_detail_sort_mode = LIBRARY_SORT_OLDEST;
 
     sync_cached_db_metadata(controller);
     library_controller_reset_to_hub(controller, true);
@@ -636,6 +867,7 @@ void library_controller_destroy(struct library_controller *controller) {
         return;
     }
     library_controller_stop_prefetch(controller);
+    free_edit_buffers(controller);
     pthread_cond_destroy(&controller->prefetch_cond);
     pthread_mutex_destroy(&controller->prefetch_mutex);
     memset(controller, 0, sizeof(*controller));
@@ -645,6 +877,7 @@ void library_controller_reset_to_hub(struct library_controller *controller, bool
     if (controller == NULL) {
         return;
     }
+    free_edit_buffers(controller);
     float saved_hub_scroll = 0.0f;
     int32_t saved_hub_target = 0;
     if (!reset_scroll && controller->stack_depth > 0u) {
@@ -670,6 +903,8 @@ void library_controller_reset_to_hub(struct library_controller *controller, bool
     controller->quick_actions_progress = 0.0f;
     controller->playlist_sheet_open = false;
     controller->playlist_sheet_progress = 0.0f;
+    controller->playlist_picker_open = false;
+    controller->playlist_picker_progress = 0.0f;
     controller->pointer_mode = LIB_PTR_NONE;
     controller->back_swipe_progress = 0.0f;
 }
@@ -748,6 +983,38 @@ static void show_sort_toast(struct library_controller *controller, enum library_
              library_sort_mode_toast_label(mode));
 }
 
+static void open_edit_songs_view(struct library_controller *controller, int64_t playlist_id) {
+    if (controller == NULL || controller->database == NULL || playlist_id <= 0) {
+        return;
+    }
+    free_edit_buffers(controller);
+    controller->edit_playlist_id = playlist_id;
+    controller->edit_tab_in_mix = false;
+    controller->edit_tab_blend = 0.0f;
+    controller->edit_sort_mode = LIBRARY_SORT_ALPHABETICAL;
+
+    int64_t temp_ids[512];
+    uint32_t fetched =
+        library_db_fetch_playlist_track_ids(controller->database, playlist_id, temp_ids, 512u);
+    for (uint32_t idx = 0u; idx < fetched; idx++) {
+        id_list_push(&controller->edit_base_ids, &controller->edit_base_count,
+                     &controller->edit_base_capacity, temp_ids[idx]);
+        id_list_push(&controller->edit_staged_ids, &controller->edit_staged_count,
+                     &controller->edit_staged_capacity, temp_ids[idx]);
+    }
+
+    struct library_view_frame *edit_view = push_new_view(controller);
+    if (edit_view == NULL) {
+        free_edit_buffers(controller);
+        return;
+    }
+    edit_view->kind = LIB_VIEW_EDIT_SONGS;
+    edit_view->context_id = playlist_id;
+    populate_view_from_db(controller, edit_view);
+    controller->transition_direction = 1;
+    controller->transition_progress = 0.0f;
+}
+
 static void apply_sort_mode_for_current_view(struct library_controller *controller,
                                              enum library_sort_mode mode,
                                              struct library_controller_action *action_out) {
@@ -765,6 +1032,20 @@ static void apply_sort_mode_for_current_view(struct library_controller *controll
     } else if (view->kind == LIB_VIEW_ARTISTS) {
         controller->artist_sort_mode = mode;
         (void)library_db_set_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_ARTISTS, mode);
+    } else if (view->kind == LIB_VIEW_PLAYLISTS) {
+        if (mode == LIBRARY_SORT_LIKED_FIRST) {
+            mode = LIBRARY_SORT_ALPHABETICAL;
+        }
+        controller->playlists_sort_mode = mode;
+        (void)library_db_set_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_PLAYLISTS, mode);
+    } else if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST) {
+        controller->playlist_detail_sort_mode = mode;
+        (void)library_db_set_playlist_sort_mode(controller->database, view->context_id, mode);
+        if (action_out != NULL) {
+            action_out->mutated_playlist_id = view->context_id;
+        }
+    } else if (view->kind == LIB_VIEW_EDIT_SONGS) {
+        controller->edit_sort_mode = mode;
     } else {
         return;
     }
@@ -779,6 +1060,11 @@ static void apply_sort_mode_for_current_view(struct library_controller *controll
 
 static bool step_back_internal(struct library_controller *controller,
                                struct library_controller_action *action_out) {
+    if (controller->playlist_picker_open) {
+        controller->playlist_picker_open = false;
+        controller->playlist_picker_pressed_row = -1;
+        return true;
+    }
     if (controller->playlist_sheet_open) {
         controller->playlist_sheet_open = false;
         controller->delete_hold_progress = 0.0f;
@@ -792,9 +1078,17 @@ static bool step_back_internal(struct library_controller *controller,
         controller->sort_wheel_open = false;
         return true;
     }
+    if (controller->edit_save_confirm_open) {
+        controller->edit_save_confirm_open = false;
+        controller->edit_save_hold_progress = 0.0f;
+        return true;
+    }
     if (controller->stack_depth > 1u) {
         struct library_view_frame *popped = &controller->view_stack[controller->stack_depth - 1u];
         bool was_hub_albums = (popped->kind == LIB_VIEW_ALBUMS && popped->opened_from_hub_albums);
+        if (popped->kind == LIB_VIEW_EDIT_SONGS) {
+            free_edit_buffers(controller);
+        }
         memset(popped, 0, sizeof(*popped));
         controller->stack_depth--;
         if (controller->stack_depth == 1u) {
@@ -891,24 +1185,18 @@ static void handle_hub_tile_tap(struct library_controller *controller, uint32_t 
             controller->transition_progress = 0.0f;
             break;
         }
-        case LIB_HUB_PLAYLISTS:
-            if (controller->counts.playlists == 0u) {
-                push_empty_view(controller, LIB_HUB_PLAYLISTS, "Playlists", "0 MIXES",
-                                "No Playlists Yet", "ADD SONGS TO BUILD A MIX");
+        case LIB_HUB_PLAYLISTS: {
+            struct library_view_frame *view = push_new_view(controller);
+            if (view == NULL) {
                 return;
             }
-            {
-                struct library_view_frame *view = push_new_view(controller);
-                if (view == NULL) {
-                    return;
-                }
-                view->kind = LIB_VIEW_PLAYLISTS;
-                snprintf(view->title, sizeof(view->title), "Playlists");
-                populate_view_from_db(controller, view);
-                controller->transition_direction = 1;
-                controller->transition_progress = 0.0f;
-            }
+            view->kind = LIB_VIEW_PLAYLISTS;
+            snprintf(view->title, sizeof(view->title), "Playlists");
+            populate_view_from_db(controller, view);
+            controller->transition_direction = 1;
+            controller->transition_progress = 0.0f;
             break;
+        }
         case LIB_HUB_ARTISTS:
             if (controller->counts.artists == 0u) {
                 push_empty_view(controller, LIB_HUB_ARTISTS, "Artists", "0 ARTISTS",
@@ -1194,6 +1482,24 @@ void library_controller_step(struct library_controller *controller, float delta_
     if (fabsf(controller->playlist_sheet_progress - ps_target) < 0.004f) {
         controller->playlist_sheet_progress = ps_target;
     }
+    float pp_target = controller->playlist_picker_open ? 1.0f : 0.0f;
+    controller->playlist_picker_progress =
+        lerp_f32(controller->playlist_picker_progress, pp_target, overlay_blend);
+    if (fabsf(controller->playlist_picker_progress - pp_target) < 0.004f) {
+        controller->playlist_picker_progress = pp_target;
+    }
+    float esc_target = controller->edit_save_confirm_open ? 1.0f : 0.0f;
+    controller->edit_save_confirm_progress =
+        lerp_f32(controller->edit_save_confirm_progress, esc_target, overlay_blend);
+    if (fabsf(controller->edit_save_confirm_progress - esc_target) < 0.004f) {
+        controller->edit_save_confirm_progress = esc_target;
+    }
+    float edit_tab_target = controller->edit_tab_in_mix ? 1.0f : 0.0f;
+    controller->edit_tab_blend =
+        lerp_f32(controller->edit_tab_blend, edit_tab_target, 1.0f - expf(-16.0f * dt));
+    if (fabsf(controller->edit_tab_blend - edit_tab_target) < 0.004f) {
+        controller->edit_tab_blend = edit_tab_target;
+    }
 
     if (controller->quick_actions_open && controller->quick_action_auto_close_timer > 0.0f) {
         controller->quick_action_auto_close_timer -= dt;
@@ -1225,10 +1531,17 @@ void library_controller_step(struct library_controller *controller, float delta_
             controller->pointer_mode = LIB_PTR_SORT_WHEEL;
             controller->sort_wheel_hovered_slot = -1;
             const struct library_view_frame *v = library_controller_current_view(controller);
-            controller->sort_wheel_anchor_x =
-                (v != NULL && v->kind == LIB_VIEW_ARTISTS) ? LIBRARY_ARTISTS_SORT_BTN_X
-                                                           : LIBRARY_CRATE_SORT_BTN_X;
-            controller->sort_wheel_anchor_y = LIBRARY_CRATE_SORT_BTN_Y;
+            if (v != NULL &&
+                (v->kind == LIB_VIEW_PLAYLISTS || v->kind == LIB_VIEW_EDIT_SONGS ||
+                 (v->kind == LIB_VIEW_TRACKS && v->source_type == LIB_TRACKS_PLAYLIST))) {
+                controller->sort_wheel_anchor_x = (float)SCREEN_CENTER_X;
+                controller->sort_wheel_anchor_y = 316.0f;
+            } else {
+                controller->sort_wheel_anchor_x =
+                    (v != NULL && v->kind == LIB_VIEW_ARTISTS) ? LIBRARY_ARTISTS_SORT_BTN_X
+                                                               : LIBRARY_CRATE_SORT_BTN_X;
+                controller->sort_wheel_anchor_y = LIBRARY_CRATE_SORT_BTN_Y;
+            }
         }
     }
 
@@ -1264,6 +1577,7 @@ void library_controller_step(struct library_controller *controller, float delta_
                     } else if (current_view->kind == LIB_VIEW_PLAYLISTS) {
                         controller->playlist_sheet_open = true;
                         controller->playlist_sheet_id = target_row.id;
+                        controller->playlist_sheet_track_count = target_row.count;
                         snprintf(controller->playlist_sheet_name,
                                  sizeof(controller->playlist_sheet_name), "%s", target_row.title);
                         controller->playlist_sheet_pressed_button = -1;
@@ -1272,6 +1586,52 @@ void library_controller_step(struct library_controller *controller, float delta_
                 }
             }
         }
+    }
+
+    if (controller->pointer_mode == LIB_PTR_EDIT_SAVE_HOLD && controller->edit_save_confirm_open) {
+        controller->edit_save_hold_progress =
+            clamp_f32(controller->edit_save_hold_progress + dt / LIBRARY_DELETE_HOLD_SECONDS, 0.0f,
+                      1.0f);
+        if (controller->edit_save_hold_progress >= 1.0f) {
+            controller->edit_save_confirm_open = false;
+            controller->edit_save_hold_progress = 0.0f;
+            controller->pointer_mode = LIB_PTR_NONE;
+            controller->pointer_active = false;
+            if (controller->database != NULL && controller->edit_playlist_id > 0) {
+                uint32_t add_cap = controller->edit_staged_count;
+                uint32_t rem_cap = controller->edit_base_count;
+                int64_t *adds = add_cap > 0u ? calloc(add_cap, sizeof(int64_t)) : NULL;
+                int64_t *rems = rem_cap > 0u ? calloc(rem_cap, sizeof(int64_t)) : NULL;
+                uint32_t add_count = 0u;
+                uint32_t rem_count = 0u;
+                for (uint32_t idx = 0u; idx < controller->edit_staged_count && adds != NULL; idx++) {
+                    if (!id_list_contains(controller->edit_base_ids, controller->edit_base_count,
+                                          controller->edit_staged_ids[idx])) {
+                        adds[add_count++] = controller->edit_staged_ids[idx];
+                    }
+                }
+                for (uint32_t idx = 0u; idx < controller->edit_base_count && rems != NULL; idx++) {
+                    if (!id_list_contains(controller->edit_staged_ids, controller->edit_staged_count,
+                                          controller->edit_base_ids[idx])) {
+                        rems[rem_count++] = controller->edit_base_ids[idx];
+                    }
+                }
+                if (library_db_apply_playlist_tracks_diff(controller->database,
+                                                          controller->edit_playlist_id, adds,
+                                                          add_count, rems, rem_count)) {
+                    controller->pending_mutated_playlist_id = controller->edit_playlist_id;
+                    sync_cached_db_metadata(controller);
+                }
+                free(adds);
+                free(rems);
+            }
+            (void)step_back_internal(controller, NULL);
+            library_controller_refresh_catalog_views(controller);
+            library_controller_show_toast(controller, "SAVED MIX");
+        }
+    } else if (controller->edit_save_hold_progress > 0.0f) {
+        controller->edit_save_hold_progress =
+            fmaxf(0.0f, controller->edit_save_hold_progress - 3.8f * dt);
     }
 
     if (controller->pointer_mode == LIB_PTR_PLAYLIST_HOLD && controller->playlist_sheet_open) {
@@ -1297,14 +1657,6 @@ void library_controller_step(struct library_controller *controller, float delta_
                     : NULL;
             if (v != NULL && v->kind == LIB_VIEW_PLAYLISTS) {
                 populate_view_from_db(controller, v);
-                if (controller->counts.playlists == 0u) {
-                    v->kind = LIB_VIEW_EMPTY;
-                    v->empty_icon = LIB_HUB_PLAYLISTS;
-                    snprintf(v->subtitle, sizeof(v->subtitle), "0 MIXES");
-                    snprintf(v->empty_title, sizeof(v->empty_title), "No Playlists Left");
-                    snprintf(v->empty_message, sizeof(v->empty_message),
-                             "ADD SONGS TO BUILD A MIX");
-                }
             }
         }
     } else if (controller->delete_hold_progress > 0.0f) {
@@ -1498,16 +1850,53 @@ void library_controller_handle_touch(struct library_controller *controller,
         controller->sort_long_press_armed = false;
         controller->pointer_started_in_left_edge = false;
 
-        /* 1. Playlist Action Sheet overlay */
+        /* 0. Library Full-Circle ADD TO PLAYLIST Picker */
+        if (controller->playlist_picker_open) {
+            controller->pointer_started_in_left_edge =
+                ((float)event->x <= LIBRARY_OVERLAY_BACK_SWIPE_MAX_X);
+            controller->pointer_start_scroll = controller->playlist_picker_scroll;
+            controller->playlist_picker_pressed_row = -1;
+            uint32_t total_rows = controller->playlist_picker_count + 1u;
+            for (uint32_t row_idx = 0u; row_idx < total_rows; row_idx++) {
+                struct library_curved_row_layout layout;
+                library_compute_curved_row_layout(row_idx, controller->playlist_picker_scroll,
+                                                  &layout);
+                if (layout.alpha > 0.25f &&
+                    fabsf((float)event->x - (float)SCREEN_CENTER_X) <= layout.row_half_width &&
+                    fabsf((float)event->y - layout.row_y) <= layout.row_height * 0.5f) {
+                    controller->playlist_picker_pressed_row = (int32_t)row_idx;
+                    break;
+                }
+            }
+            controller->pointer_mode = LIB_PTR_PLAYLIST_PICKER;
+            return;
+        }
+
+        /* 0b. Edit Songs Save Confirmation */
+        if (controller->edit_save_confirm_open) {
+            controller->pointer_started_in_left_edge =
+                ((float)event->x <= LIBRARY_OVERLAY_BACK_SWIPE_MAX_X);
+            if (event->x >= 92 && event->x <= 268 && event->y >= 224 && event->y <= 258) {
+                controller->pointer_mode = LIB_PTR_EDIT_SAVE_HOLD;
+                controller->edit_save_hold_progress = 0.0f;
+            }
+            return;
+        }
+
+        /* 1. Playlist Action Sheet overlay (2x2 Medallions + Hold to Delete) */
         if (controller->playlist_sheet_open) {
             controller->pointer_started_in_left_edge =
                 ((float)event->x <= LIBRARY_OVERLAY_BACK_SWIPE_MAX_X);
-            if (event->x >= 82 && event->x <= 278 && event->y >= 146 && event->y <= 184) {
+            if (point_in_circle(event->x, event->y, 128.0f, 146.0f, 34.0f)) {
                 controller->playlist_sheet_pressed_button = 0;
-            } else if (event->x >= 82 && event->x <= 278 && event->y >= 188 && event->y <= 226) {
+            } else if (point_in_circle(event->x, event->y, 232.0f, 146.0f, 34.0f)) {
                 controller->playlist_sheet_pressed_button = 1;
-            } else if (event->x >= 82 && event->x <= 278 && event->y >= 232 && event->y <= 268) {
+            } else if (point_in_circle(event->x, event->y, 128.0f, 216.0f, 34.0f)) {
                 controller->playlist_sheet_pressed_button = 2;
+            } else if (point_in_circle(event->x, event->y, 232.0f, 216.0f, 34.0f)) {
+                controller->playlist_sheet_pressed_button = 3;
+            } else if (event->x >= 96 && event->x <= 264 && event->y >= 266 && event->y <= 298) {
+                controller->playlist_sheet_pressed_button = 4;
                 controller->pointer_mode = LIB_PTR_PLAYLIST_HOLD;
                 controller->delete_hold_progress = 0.0f;
             } else {
@@ -1518,16 +1907,33 @@ void library_controller_handle_touch(struct library_controller *controller,
 
         /* 2. Quick Actions overlay */
         if (controller->quick_actions_open) {
-            controller->quick_action_pressed = point_in_circle(
-                event->x, event->y, (float)SCREEN_CENTER_X, LIBRARY_QUICK_ACTION_BTN_Y,
-                LIBRARY_QUICK_ACTION_BTN_HIT_RADIUS_PX);
+            if (controller->quick_action_kind == LIB_QA_TRACK) {
+                if (point_in_circle(event->x, event->y, 128.0f, LIBRARY_QUICK_ACTION_BTN_Y,
+                                    LIBRARY_QUICK_ACTION_BTN_HIT_RADIUS_PX)) {
+                    controller->quick_action_pressed_button = 0;
+                    controller->quick_action_pressed = true;
+                } else if (point_in_circle(event->x, event->y, 232.0f, LIBRARY_QUICK_ACTION_BTN_Y,
+                                           LIBRARY_QUICK_ACTION_BTN_HIT_RADIUS_PX)) {
+                    controller->quick_action_pressed_button = 1;
+                    controller->quick_action_pressed = true;
+                } else {
+                    controller->quick_action_pressed_button = -1;
+                    controller->quick_action_pressed = false;
+                }
+            } else {
+                controller->quick_action_pressed = point_in_circle(
+                    event->x, event->y, (float)SCREEN_CENTER_X, LIBRARY_QUICK_ACTION_BTN_Y,
+                    LIBRARY_QUICK_ACTION_BTN_HIT_RADIUS_PX);
+                controller->quick_action_pressed_button =
+                    controller->quick_action_pressed ? 0 : -1;
+            }
             controller->pointer_started_in_left_edge =
                 !controller->quick_action_pressed &&
                 ((float)event->x <= LIBRARY_OVERLAY_BACK_SWIPE_MAX_X);
             return;
         }
 
-        /* 3. Sort buttons */
+        /* 3. Sort buttons & Curved Arc Dock */
         if (view->kind == LIB_VIEW_ALBUMS && view->item_count > 0u &&
             point_in_albums_sort_pill(event->x, event->y)) {
             controller->sort_long_press_armed = true;
@@ -1540,6 +1946,20 @@ void library_controller_handle_touch(struct library_controller *controller,
             controller->sort_long_press_armed = true;
             controller->sort_long_press_elapsed_seconds = 0.0f;
             return;
+        }
+        if (view->kind == LIB_VIEW_EDIT_SONGS && library_hit_test_top_arc_tab(event->x, event->y) >= 0) {
+            return;
+        }
+        if (view->kind == LIB_VIEW_PLAYLISTS || view->kind == LIB_VIEW_EDIT_SONGS ||
+            (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST)) {
+            if (library_hit_test_bottom_arc_left(event->x, event->y)) {
+                controller->sort_long_press_armed = true;
+                controller->sort_long_press_elapsed_seconds = 0.0f;
+                return;
+            }
+            if (library_hit_test_bottom_arc_right(event->x, event->y)) {
+                return;
+            }
         }
 
         /* 3b. Album tracklist header swipe-down / back-swipe */
@@ -1631,21 +2051,51 @@ void library_controller_handle_touch(struct library_controller *controller,
         }
 
         if (controller->pointer_mode == LIB_PTR_SORT_WHEEL) {
+            bool exclude_liked =
+                (view->is_favorites_detail || view->kind == LIB_VIEW_PLAYLISTS);
             controller->sort_wheel_hovered_slot = library_resolve_sort_wheel_hovered_slot_for_view(
                 controller->sort_wheel_anchor_x, controller->sort_wheel_anchor_y, (float)event->x,
-                (float)event->y, view->is_favorites_detail);
+                (float)event->y, exclude_liked);
+            return;
+        }
+
+        if (controller->pointer_mode == LIB_PTR_PLAYLIST_PICKER) {
+            if (controller->pointer_started_in_left_edge && dx_total >= 18.0f &&
+                dx_total > fabsf(dy_total) * 1.35f) {
+                controller->pointer_mode = LIB_PTR_BACK_SWIPE;
+                controller->back_swipe_progress =
+                    clamp_f32(dx_total / BACK_SWIPE_PULL_DISTANCE_PX, 0.0f, 1.0f);
+                return;
+            }
+            if (drift > LIBRARY_TAP_DRIFT_LIMIT_PX) {
+                controller->playlist_picker_pressed_row = -1;
+                uint32_t total_rows = controller->playlist_picker_count + 1u;
+                uint32_t picker_max =
+                    total_rows > LIBRARY_LIST_FULL_SLOTS ? (total_rows - LIBRARY_LIST_FULL_SLOTS)
+                                                         : 0u;
+                controller->playlist_picker_scroll = clamp_f32(
+                    controller->pointer_start_scroll - dy_total / LIBRARY_DRAG_PX_PER_ROW, 0.0f,
+                    (float)picker_max);
+            }
+            return;
+        }
+
+        if (controller->pointer_mode == LIB_PTR_EDIT_SAVE_HOLD) {
+            if (event->x < 84 || event->x > 276 || event->y < 216 || event->y > 266) {
+                controller->pointer_mode = LIB_PTR_NONE;
+            }
             return;
         }
 
         if (controller->pointer_mode == LIB_PTR_PLAYLIST_HOLD) {
-            if (event->x < 74 || event->x > 286 || event->y < 224 || event->y > 278) {
+            if (event->x < 88 || event->x > 272 || event->y < 258 || event->y > 306) {
                 controller->pointer_mode = LIB_PTR_NONE;
             }
             return;
         }
 
         if (controller->playlist_sheet_open || controller->quick_actions_open ||
-            view->kind == LIB_VIEW_EMPTY) {
+            controller->edit_save_confirm_open || view->kind == LIB_VIEW_EMPTY) {
             if (controller->pointer_started_in_left_edge && dx_total >= 18.0f &&
                 dx_total > fabsf(dy_total) * 1.35f) {
                 controller->pointer_mode = LIB_PTR_BACK_SWIPE;
@@ -1866,10 +2316,12 @@ void library_controller_handle_touch(struct library_controller *controller,
             int32_t chosen_slot = controller->sort_wheel_hovered_slot;
             controller->sort_wheel_open = false;
             controller->pointer_mode = LIB_PTR_NONE;
+            bool exclude_liked =
+                (view->is_favorites_detail || view->kind == LIB_VIEW_PLAYLISTS);
             struct library_sort_wheel_slot slots[LIBRARY_SORT_MODE_COUNT];
             uint32_t slot_count = library_compute_sort_wheel_slots_for_view(
-                controller->sort_wheel_anchor_x, controller->sort_wheel_anchor_y,
-                view->is_favorites_detail, slots);
+                controller->sort_wheel_anchor_x, controller->sort_wheel_anchor_y, exclude_liked,
+                slots);
             if (chosen_slot >= 0 && (uint32_t)chosen_slot < slot_count) {
                 apply_sort_mode_for_current_view(controller, slots[chosen_slot].mode, action_out);
             }
@@ -1882,6 +2334,56 @@ void library_controller_handle_touch(struct library_controller *controller,
             if (commit) {
                 controller->back_swipe_progress = 0.0f;
                 (void)step_back_internal(controller, action_out);
+            }
+            return;
+        }
+
+        if (controller->pointer_mode == LIB_PTR_PLAYLIST_PICKER) {
+            int32_t row = controller->playlist_picker_pressed_row;
+            controller->playlist_picker_pressed_row = -1;
+            controller->pointer_mode = LIB_PTR_NONE;
+            if (is_tap && row >= 0) {
+                if ((uint32_t)row == controller->playlist_picker_count) {
+                    if (action_out != NULL) {
+                        action_out->kind = LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_FOR_TRACK;
+                        action_out->keyboard_target_id = controller->playlist_picker_track_id;
+                    }
+                } else if ((uint32_t)row < controller->playlist_picker_count &&
+                           controller->database != NULL) {
+                    bool added = false;
+                    int64_t playlist_id = controller->playlist_picker_items[row].playlist_id;
+                    if (library_db_toggle_track_in_playlist(
+                            controller->database, playlist_id,
+                            controller->playlist_picker_track_id, &added)) {
+                        char toast[64];
+                        snprintf(toast, sizeof(toast), "%s %s",
+                                 added ? "ADDED TO" : "REMOVED FROM",
+                                 controller->playlist_picker_items[row].name);
+                        library_controller_show_toast(controller, toast);
+                        library_controller_refresh_playlist_picker(controller);
+                        library_controller_refresh_catalog_views(controller);
+                        if (action_out != NULL) {
+                            action_out->mutated_playlist_id = playlist_id;
+                            action_out->state_dirty = true;
+                        }
+                    }
+                }
+            } else if (!is_tap) {
+                uint32_t total_rows = controller->playlist_picker_count + 1u;
+                uint32_t picker_max =
+                    total_rows > LIBRARY_LIST_FULL_SLOTS ? (total_rows - LIBRARY_LIST_FULL_SLOTS)
+                                                         : 0u;
+                controller->playlist_picker_scroll = clamp_f32(
+                    roundf(controller->playlist_picker_scroll), 0.0f, (float)picker_max);
+            }
+            return;
+        }
+
+        if (controller->edit_save_confirm_open) {
+            controller->pointer_mode = LIB_PTR_NONE;
+            if (is_tap && (event->x < 68 || event->x > 292 || event->y < 96 || event->y > 274)) {
+                controller->edit_save_confirm_open = false;
+                controller->edit_save_hold_progress = 0.0f;
             }
             return;
         }
@@ -1906,28 +2408,102 @@ void library_controller_handle_touch(struct library_controller *controller,
             controller->playlist_sheet_pressed_button = -1;
             controller->pointer_mode = LIB_PTR_NONE;
             if (is_tap) {
-                if (event->x < 68 || event->x > 292 || event->y < 84 || event->y > 282) {
+                if (event->x < 56 || event->x > 304 || event->y < 76 || event->y > 312) {
                     controller->playlist_sheet_open = false;
                 } else if (pressed_btn == 0 || pressed_btn == 1) {
+                    if (controller->playlist_sheet_track_count > 0u) {
+                        int64_t playlist_id = controller->playlist_sheet_id;
+                        controller->playlist_sheet_open = false;
+                        struct library_db_collection pl_collection = {
+                            LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST, playlist_id};
+                        if (pressed_btn == 1) {
+                            /* Random start for Shuffle Mix */
+                            if (action_out != NULL && controller->database != NULL) {
+                                struct library_db_row first_row;
+                                if (library_db_fetch_window(controller->database, &pl_collection,
+                                                            LIBRARY_SORT_OLDEST, 0u, 1u,
+                                                            &first_row) > 0u) {
+                                    action_out->kind = LIBRARY_ACTION_PLAY_TRACKS;
+                                    action_out->play_collection = pl_collection;
+                                    action_out->play_start_offset = 0u;
+                                    action_out->play_has_shuffle_override = true;
+                                    action_out->play_shuffle = true;
+                                    action_out->play_from_album_crate = false;
+                                    snprintf(action_out->play_context_title,
+                                             sizeof(action_out->play_context_title), "%s",
+                                             controller->playlist_sheet_name);
+                                    action_out->play_first_track_id = 0;
+                                    action_out->play_first_album_id = first_row.album_id;
+                                    action_out->play_first_album_uid = first_row.uid;
+                                }
+                            }
+                        } else {
+                            enum library_sort_mode pl_sort = library_db_get_playlist_sort_mode(
+                                controller->database, playlist_id);
+                            struct library_db_row first_row;
+                            if (library_db_fetch_window(controller->database, &pl_collection,
+                                                        pl_sort, 0u, 1u, &first_row) > 0u &&
+                                action_out != NULL) {
+                                action_out->kind = LIBRARY_ACTION_PLAY_TRACKS;
+                                action_out->play_collection = pl_collection;
+                                action_out->play_start_offset = 0u;
+                                action_out->play_has_shuffle_override = true;
+                                action_out->play_shuffle = false;
+                                action_out->play_from_album_crate = false;
+                                snprintf(action_out->play_context_title,
+                                         sizeof(action_out->play_context_title), "%s",
+                                         controller->playlist_sheet_name);
+                                action_out->play_first_track_id = first_row.id;
+                                action_out->play_first_album_id = first_row.album_id;
+                                action_out->play_first_album_uid = first_row.uid;
+                                snprintf(action_out->play_first_track_title,
+                                         sizeof(action_out->play_first_track_title), "%s",
+                                         first_row.title);
+                                (void)library_db_get_track_path(
+                                    controller->database, first_row.id,
+                                    action_out->play_first_track_path,
+                                    sizeof(action_out->play_first_track_path));
+                            }
+                        }
+                    }
+                } else if (pressed_btn == 2) {
                     int64_t playlist_id = controller->playlist_sheet_id;
                     controller->playlist_sheet_open = false;
-                    struct library_db_collection pl_collection = {
-                        LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST, playlist_id};
-                    emit_play_collection(controller, pl_collection, 0u, true, (pressed_btn == 1),
-                                         controller->playlist_sheet_name, false, action_out);
+                    open_edit_songs_view(controller, playlist_id);
+                } else if (pressed_btn == 3) {
+                    int64_t playlist_id = controller->playlist_sheet_id;
+                    controller->playlist_sheet_open = false;
+                    if (action_out != NULL) {
+                        action_out->kind = LIBRARY_ACTION_OPEN_KEYBOARD_RENAME_PLAYLIST;
+                        action_out->keyboard_target_id = playlist_id;
+                        snprintf(action_out->keyboard_initial_text,
+                                 sizeof(action_out->keyboard_initial_text), "%s",
+                                 controller->playlist_sheet_name);
+                    }
                 }
             }
             return;
         }
 
         if (controller->quick_actions_open) {
-            bool tapped_medallion = is_tap && controller->quick_action_pressed &&
-                                    point_in_circle(event->x, event->y, (float)SCREEN_CENTER_X,
-                                                    LIBRARY_QUICK_ACTION_BTN_Y,
-                                                    LIBRARY_QUICK_ACTION_BTN_HIT_RADIUS_PX);
+            int32_t pressed_btn = controller->quick_action_pressed_button;
+            bool tapped_medallion = is_tap && controller->quick_action_pressed && pressed_btn >= 0;
             controller->quick_action_pressed = false;
+            controller->quick_action_pressed_button = -1;
             controller->pointer_mode = LIB_PTR_NONE;
             if (tapped_medallion && controller->database != NULL) {
+                if (controller->quick_action_kind == LIB_QA_TRACK && pressed_btn == 1) {
+                    controller->quick_actions_open = false;
+                    controller->playlist_picker_track_id = controller->quick_action_row.id;
+                    snprintf(controller->playlist_picker_track_title,
+                             sizeof(controller->playlist_picker_track_title), "%s",
+                             controller->quick_action_row.title);
+                    controller->playlist_picker_scroll = 0.0f;
+                    controller->playlist_picker_pressed_row = -1;
+                    library_controller_refresh_playlist_picker(controller);
+                    controller->playlist_picker_open = true;
+                    return;
+                }
                 bool next_favorite = controller->quick_action_row.is_favorite;
                 if (controller->quick_action_kind == LIB_QA_ALBUM) {
                     (void)library_db_toggle_favorite(controller->database,
@@ -1956,9 +2532,7 @@ void library_controller_handle_touch(struct library_controller *controller,
                     action_out->favorite_mutated = true;
                     action_out->state_dirty = true;
                 }
-            } else if (is_tap && !point_in_circle(event->x, event->y, (float)SCREEN_CENTER_X,
-                                                  LIBRARY_QUICK_ACTION_BTN_Y,
-                                                  LIBRARY_QUICK_ACTION_BTN_HIT_RADIUS_PX)) {
+            } else if (is_tap) {
                 controller->quick_actions_open = false;
             }
             return;
@@ -2063,6 +2637,86 @@ void library_controller_handle_touch(struct library_controller *controller,
             return;
         }
 
+        if (view->kind == LIB_VIEW_PLAYLISTS) {
+            if (library_hit_test_bottom_arc_left(event->x, event->y)) {
+                enum library_sort_mode next_mode =
+                    (enum library_sort_mode)((controller->playlists_sort_mode + 1u) %
+                                             LIBRARY_SORT_MODE_COUNT);
+                if (next_mode == LIBRARY_SORT_LIKED_FIRST) {
+                    next_mode = (enum library_sort_mode)((next_mode + 1u) % LIBRARY_SORT_MODE_COUNT);
+                }
+                apply_sort_mode_for_current_view(controller, next_mode, action_out);
+                return;
+            }
+            if (library_hit_test_bottom_arc_right(event->x, event->y) ||
+                (view->item_count == 0u && abs(event->x - (int32_t)SCREEN_CENTER_X) <= 76 &&
+                 event->y >= 214 && event->y <= 254)) {
+                if (action_out != NULL) {
+                    action_out->kind = LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_PLAYLIST;
+                }
+                return;
+            }
+        }
+
+        if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST) {
+            if (library_hit_test_bottom_arc_left(event->x, event->y)) {
+                enum library_sort_mode next_mode =
+                    (enum library_sort_mode)((controller->playlist_detail_sort_mode + 1u) %
+                                             LIBRARY_SORT_MODE_COUNT);
+                apply_sort_mode_for_current_view(controller, next_mode, action_out);
+                return;
+            }
+            if (library_hit_test_bottom_arc_right(event->x, event->y)) {
+                open_edit_songs_view(controller, view->context_id);
+                return;
+            }
+        }
+
+        if (view->kind == LIB_VIEW_EDIT_SONGS) {
+            int32_t top_tab = library_hit_test_top_arc_tab(event->x, event->y);
+            if (top_tab >= 0) {
+                bool next_in_mix = (top_tab == 1);
+                if (controller->edit_tab_in_mix != next_in_mix) {
+                    controller->edit_tab_in_mix = next_in_mix;
+                    view->scroll_position = 0.0f;
+                    view->target_index = 0;
+                    populate_view_from_db(controller, view);
+                }
+                return;
+            }
+            if (library_hit_test_bottom_arc_left(event->x, event->y)) {
+                enum library_sort_mode next_mode =
+                    (enum library_sort_mode)((controller->edit_sort_mode + 1u) %
+                                             LIBRARY_SORT_MODE_COUNT);
+                apply_sort_mode_for_current_view(controller, next_mode, action_out);
+                return;
+            }
+            if (library_hit_test_bottom_arc_right(event->x, event->y)) {
+                uint32_t added = 0u, removed = 0u;
+                library_edit_compute_diff(controller, &added, &removed);
+                if (added > 0u || removed > 0u) {
+                    controller->edit_save_confirm_open = true;
+                    controller->edit_save_hold_progress = 0.0f;
+                }
+                return;
+            }
+            int32_t row = hit_test_curved_row(view, event->x, event->y);
+            if (row >= 0) {
+                struct library_db_row target_row;
+                if (resolve_row_for_action(controller, view, (uint32_t)row, &target_row)) {
+                    if (id_list_contains(controller->edit_staged_ids, controller->edit_staged_count,
+                                         target_row.id)) {
+                        id_list_remove(controller->edit_staged_ids, &controller->edit_staged_count,
+                                       target_row.id);
+                    } else {
+                        id_list_push(&controller->edit_staged_ids, &controller->edit_staged_count,
+                                     &controller->edit_staged_capacity, target_row.id);
+                    }
+                }
+            }
+            return;
+        }
+
         if (view->kind == LIB_VIEW_HUB) {
             int32_t tile = hit_test_hub_tile(view, event->x, event->y);
             if (tile >= 0) {
@@ -2089,6 +2743,40 @@ int64_t library_controller_take_deleted_playlist_id(struct library_controller *c
     int64_t deleted_id = controller->pending_deleted_playlist_id;
     controller->pending_deleted_playlist_id = 0;
     return deleted_id;
+}
+
+int64_t library_controller_take_mutated_playlist_id(struct library_controller *controller) {
+    if (controller == NULL) {
+        return 0;
+    }
+    int64_t mutated_id = controller->pending_mutated_playlist_id;
+    controller->pending_mutated_playlist_id = 0;
+    return mutated_id;
+}
+
+void library_controller_refresh_playlist_picker(struct library_controller *controller) {
+    if (controller == NULL || controller->database == NULL) {
+        return;
+    }
+    uint32_t total = 0u;
+    controller->playlist_picker_count = library_db_list_playlists_for_track(
+        controller->database, controller->playlist_picker_track_id, 0u, 32u,
+        controller->playlist_picker_items, &total);
+    uint32_t total_rows = controller->playlist_picker_count + 1u;
+    uint32_t max_scroll =
+        total_rows > LIBRARY_LIST_FULL_SLOTS ? (total_rows - LIBRARY_LIST_FULL_SLOTS) : 0u;
+    if (controller->playlist_picker_scroll > (float)max_scroll) {
+        controller->playlist_picker_scroll = (float)max_scroll;
+    }
+}
+
+void library_controller_show_toast(struct library_controller *controller, const char *text) {
+    if (controller == NULL || text == NULL) {
+        return;
+    }
+    snprintf(controller->sort_toast_text, sizeof(controller->sort_toast_text), "%s", text);
+    controller->sort_toast_active = true;
+    controller->sort_toast_remaining_seconds = LIBRARY_SORT_TOAST_DURATION_SECONDS;
 }
 
 void library_controller_focus_album_if_crate(struct library_controller *controller,

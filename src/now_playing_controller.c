@@ -1,6 +1,7 @@
 #include "now_playing_controller.h"
 
 #include "home_screen.h"
+#include "library_controller.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -133,19 +134,24 @@ static void ensure_queue_window_covers(struct now_playing_controller *controller
     }
 }
 
-static void refresh_playlist_picker(struct now_playing_controller *controller) {
-    if (controller->database == NULL || controller->engine == NULL ||
+void now_playing_controller_refresh_playlist_picker(struct now_playing_controller *controller) {
+    if (controller == NULL || controller->database == NULL || controller->engine == NULL ||
         !controller->engine->has_active_track) {
-        controller->picker_count = 0u;
-        controller->picker_total = 0u;
+        if (controller != NULL) {
+            controller->picker_count = 0u;
+            controller->picker_total = 0u;
+        }
         return;
     }
-    int64_t default_id = 0;
-    (void)library_db_ensure_default_playlist(controller->database, &default_id);
     controller->picker_count = library_db_list_playlists_for_track(
         controller->database, controller->engine->active_track.track_id, 0u,
         NP_PICKER_WINDOW_SIZE, controller->picker_items, &controller->picker_total);
-    controller->picker_scroll = 0.0f;
+    uint32_t total_rows = controller->picker_count + 1u;
+    uint32_t max_scroll =
+        total_rows > LIBRARY_LIST_FULL_SLOTS ? (total_rows - LIBRARY_LIST_FULL_SLOTS) : 0u;
+    if (controller->picker_scroll > (float)max_scroll) {
+        controller->picker_scroll = (float)max_scroll;
+    }
     controller->picker_pressed_row = -1;
 }
 
@@ -165,19 +171,14 @@ static int32_t hit_test_quick_action_button(int32_t point_x, int32_t point_y) {
 
 static int32_t hit_test_picker_row(const struct now_playing_controller *controller, int32_t point_x,
                                    int32_t point_y) {
-    if (point_x < 78 || point_x > 282) {
-        return -1;
-    }
-    uint32_t visible =
-        controller->picker_count < NP_PICKER_VISIBLE_ROWS ? controller->picker_count : NP_PICKER_VISIBLE_ROWS;
-    uint32_t base_offset = (uint32_t)clamp_f32(roundf(controller->picker_scroll), 0.0f,
-                                               (float)(controller->picker_count > NP_PICKER_VISIBLE_ROWS
-                                                           ? controller->picker_count - NP_PICKER_VISIBLE_ROWS
-                                                           : 0u));
-    for (uint32_t row = 0u; row < visible; row++) {
-        int32_t top = 132 + (int32_t)row * 35;
-        if (point_y >= top && point_y <= top + 32) {
-            return (int32_t)(base_offset + row);
+    uint32_t total_rows = controller->picker_count + 1u;
+    for (uint32_t row = 0u; row < total_rows; row++) {
+        struct library_curved_row_layout layout;
+        library_compute_curved_row_layout(row, controller->picker_scroll, &layout);
+        if (layout.alpha > 0.25f &&
+            fabsf((float)point_x - (float)SCREEN_CENTER_X) <= layout.row_half_width &&
+            fabsf((float)point_y - layout.row_y) <= layout.row_height * 0.5f) {
+            return (int32_t)row;
         }
     }
     return -1;
@@ -990,12 +991,15 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                     controller->pointer_mode = NP_PTR_BACK_SWIPE;
                     controller->back_swipe_progress =
                         clamp_f32((float)delta_x / BACK_SWIPE_PULL_DISTANCE_PX, 0.0f, 1.0f);
-                } else if (controller->picker_count > NP_PICKER_VISIBLE_ROWS &&
-                           fabsf((float)delta_y) > 8.0f) {
+                } else if (drift > 10.0f) {
                     controller->picker_pressed_row = -1;
-                    float max_scroll = (float)(controller->picker_count - NP_PICKER_VISIBLE_ROWS);
+                    uint32_t total_rows = controller->picker_count + 1u;
+                    uint32_t picker_max = total_rows > LIBRARY_LIST_FULL_SLOTS
+                                              ? (total_rows - LIBRARY_LIST_FULL_SLOTS)
+                                              : 0u;
                     controller->picker_scroll = clamp_f32(
-                        controller->pointer_start_scroll - (float)delta_y / 35.0f, 0.0f, max_scroll);
+                        controller->pointer_start_scroll - (float)delta_y / LIBRARY_DRAG_PX_PER_ROW,
+                        0.0f, (float)picker_max);
                 }
                 break;
 
@@ -1149,7 +1153,8 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                             }
                             break;
                         case 3: /* MIX+ */
-                            refresh_playlist_picker(controller);
+                            controller->picker_scroll = 0.0f;
+                            now_playing_controller_refresh_playlist_picker(controller);
                             controller->playlist_picker_open = true;
                             break;
                         case 4: /* LYRICS */
@@ -1169,29 +1174,39 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
         if (pointer_mode == NP_PTR_PLAYLIST_PICKER) {
             int32_t row = controller->picker_pressed_row;
             controller->picker_pressed_row = -1;
-            if (was_tap) {
-                if (event->x < 66 || event->x > 294 || event->y < 78 || event->y > 280) {
-                    controller->playlist_picker_open = false;
-                    controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
-                } else if (row >= 0 && (uint32_t)row < controller->picker_count &&
+            if (was_tap && row >= 0) {
+                if ((uint32_t)row == controller->picker_count) {
+                    if (action_out != NULL) {
+                        *action_out = NP_ACTION_CREATE_PLAYLIST_FOR_TRACK;
+                    }
+                } else if ((uint32_t)row < controller->picker_count &&
                            controller->database != NULL && controller->engine != NULL &&
                            controller->engine->has_active_track) {
                     bool added = false;
                     int64_t playlist_id = controller->picker_items[row].playlist_id;
+                    char playlist_name[LIBRARY_DB_ROW_TEXT_BYTES];
+                    snprintf(playlist_name, sizeof(playlist_name), "%s",
+                             controller->picker_items[row].name);
                     if (library_db_toggle_track_in_playlist(
                             controller->database, playlist_id,
                             controller->engine->active_track.track_id, &added)) {
                         char toast[64];
                         snprintf(toast, sizeof(toast), "%s %s",
-                                 added ? "ADDED TO" : "REMOVED FROM",
-                                 controller->picker_items[row].name);
+                                 added ? "ADDED TO" : "REMOVED FROM", playlist_name);
                         now_playing_controller_show_toast(controller, toast);
+                        now_playing_controller_refresh_playlist_picker(controller);
                         playback_engine_on_playlist_mutated(controller->engine, playlist_id, false,
                                                             effects_out);
                     }
-                    controller->playlist_picker_open = false;
                     controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
                 }
+            } else if (!was_tap) {
+                uint32_t total_rows = controller->picker_count + 1u;
+                uint32_t picker_max = total_rows > LIBRARY_LIST_FULL_SLOTS
+                                          ? (total_rows - LIBRARY_LIST_FULL_SLOTS)
+                                          : 0u;
+                controller->picker_scroll =
+                    clamp_f32(roundf(controller->picker_scroll), 0.0f, (float)picker_max);
             }
             return;
         }
