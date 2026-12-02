@@ -18,8 +18,8 @@ static void polar_coords(float center_x, float center_y, float radius, float ang
 
 static void draw_chevron_back_cue(const struct framebuffer_surface *surface, uint32_t color,
                                   float alpha) {
-    render_draw_line_aa(surface, 47.0f, 30.0f, 42.0f, 35.0f, 1.8f, color, alpha);
-    render_draw_line_aa(surface, 42.0f, 35.0f, 47.0f, 40.0f, 1.8f, color, alpha);
+    render_draw_line_aa(surface, 59.0f, 65.0f, 54.0f, 70.0f, 1.8f, color, alpha);
+    render_draw_line_aa(surface, 54.0f, 70.0f, 59.0f, 75.0f, 1.8f, color, alpha);
 }
 
 static void draw_shift_arrow_glyph(const struct framebuffer_surface *surface, float center_x,
@@ -96,29 +96,34 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
                           const struct appearance_palette *palette, bool is_dark) {
     draw_chevron_back_cue(surface, palette->telemetry_cyan, 0.78f);
 
-    /* Title + sharp 0 px inverse mode badge */
+    /* Centered Row 1: Title + sharp 0 px inverse mode badge */
     const char *badge_text = keyboard_get_mode_badge_text(controller);
     const struct bitmap_font *title_font = font_atlas_get(FONT_STYLE_MONO_9);
     const struct bitmap_font *badge_font = font_atlas_get(FONT_STYLE_MONO_8);
     int32_t title_width = font_atlas_measure_width(title_font, controller->title);
-    if (title_width > 122) {
-        title_width = 122;
+    if (title_width > 104) {
+        title_width = 104;
     }
-    struct clip_rect title_clip = {56, 24, 56 + title_width + 2, 46};
-    render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_MONO_9, controller->title, 56.0f, 35.0f,
-                                        TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, &title_clip,
+    int32_t badge_text_width = font_atlas_measure_width(badge_font, badge_text);
+    float badge_w = (float)badge_text_width + 8.0f;
+    float gap = 6.0f;
+    float total_w = (float)title_width + gap + badge_w;
+    float group_left = KEYBOARD_DIAL_CENTER_X - total_w * 0.5f;
+
+    struct clip_rect title_clip = {(int32_t)group_left, 18,
+                                   (int32_t)(group_left + (float)title_width + 2.0f), 36};
+    render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_MONO_9, controller->title, group_left,
+                                        27.0f, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, &title_clip,
                                         palette->ink_secondary, 1.0f);
 
-    int32_t badge_text_width = font_atlas_measure_width(badge_font, badge_text);
-    float badge_x = 56.0f + (float)title_width + 6.0f;
-    float badge_w = (float)badge_text_width + 8.0f;
-    render_draw_filled_rect_alpha(surface, badge_x, 28.0f, badge_w, 13.0f,
+    float badge_x = group_left + (float)title_width + gap;
+    render_draw_filled_rect_alpha(surface, badge_x, 20.5f, badge_w, 13.0f,
                                   palette->signal_highlight, 1.0f);
     render_draw_text_alpha(surface, FONT_STYLE_MONO_8, badge_text, badge_x + badge_w * 0.5f,
-                           34.5f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                           27.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
                            palette->signal_highlight_ink, 1.0f);
 
-    /* Right-aligned live status or sector/accent telemetry */
+    /* Centered Row 2: Live status or sector/accent telemetry inside circular bezel chord */
     char status_text[64];
     uint32_t status_color = palette->ink_secondary;
     if (controller->diacritic_base_letter != '\0') {
@@ -139,10 +144,10 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
             status_color = palette->signal_highlight;
         }
     }
-    struct clip_rect status_clip = {196, 24, 306, 46};
-    render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_MONO_9, status_text, 304.0f, 35.0f,
-                                        TEXT_ALIGN_RIGHT, TEXT_BASELINE_MIDDLE, &status_clip,
-                                        status_color, 1.0f);
+    struct clip_rect status_clip = {84, 34, 276, 50};
+    render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_MONO_8, status_text,
+                                        KEYBOARD_DIAL_CENTER_X, 42.0f, TEXT_ALIGN_CENTER,
+                                        TEXT_BASELINE_MIDDLE, &status_clip, status_color, 1.0f);
 
     /* Chamfered optical-glass text field (68, 51, 224, 38, chamfer 8) */
     render_draw_chamfer_plate_filled_aa(surface, 68.0f, 51.0f, 224.0f, 38.0f, 8.0f,
