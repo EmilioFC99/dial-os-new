@@ -854,13 +854,20 @@ static void draw_queue_sheet(const struct framebuffer_surface *surface,
 
     render_draw_filled_rect_alpha(surface, 162.0f, 24.0f + y_off, 36.0f, 3.0f,
                                   palette->hairline_strong, ease);
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "QUEUE", 180.0f, 44.0f + y_off,
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "QUEUE", 180.0f, 42.0f + y_off,
                            TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->signal_highlight, ease);
 
-    struct clip_rect ctx_clip = {71, (int32_t)(52.0f + y_off), 289, (int32_t)(82.0f + y_off)};
-    render_draw_marquee_text_rect_clipped(
-        surface, FONT_STYLE_DISPLAY_18, controller->engine->context_title, 180.0f, 67.0f + y_off,
-        218.0f, controller->elapsed_seconds, &ctx_clip, palette->ink_primary, ease);
+    bool has_context_title = (controller->engine->context_title[0] != '\0');
+    float subtitle_y = has_context_title ? (78.0f + y_off) : (58.0f + y_off);
+    int32_t list_clip_top = has_context_title ? 92 : 72;
+    float first_row_y = has_context_title ? 120.0f : 102.0f;
+
+    if (has_context_title) {
+        struct clip_rect ctx_clip = {71, (int32_t)(49.0f + y_off), 289, (int32_t)(73.0f + y_off)};
+        render_draw_marquee_text_rect_clipped(
+            surface, FONT_STYLE_DISPLAY_18, controller->engine->context_title, 180.0f, 61.0f + y_off,
+            218.0f, controller->elapsed_seconds, &ctx_clip, palette->ink_primary, ease);
+    }
 
     char sub[64];
     snprintf(sub, sizeof(sub), "TRACK %02u OF %02u%s%s",
@@ -870,13 +877,13 @@ static void draw_queue_sheet(const struct framebuffer_surface *surface,
              controller->engine->repeat_mode == PLAYBACK_REPEAT_ALL
                  ? " · REP ALL"
                  : (controller->engine->repeat_mode == PLAYBACK_REPEAT_ONE ? " · REP 1" : ""));
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_9, sub, 180.0f, 87.0f + y_off,
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_9, sub, 180.0f, subtitle_y,
                            TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->ink_secondary, ease);
 
-    struct clip_rect list_clip = {24, 102, 336, 316};
+    struct clip_rect list_clip = {24, list_clip_top, 336, 332};
     uint32_t total = controller->engine->queue_total;
     for (uint32_t idx = 0u; idx < total; idx++) {
-        float row_y = 130.0f + ((float)idx - controller->queue_scroll) * 58.0f + y_off;
+        float row_y = first_row_y + ((float)idx - controller->queue_scroll) * 58.0f + y_off;
         if (row_y < 76.0f || row_y > 340.0f) {
             continue;
         }

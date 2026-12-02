@@ -1,5 +1,7 @@
 #include "now_playing_controller.h"
 
+#include "home_screen.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +33,11 @@ static float wrap_angle_delta(float delta) {
         delta += NP_TWO_PI;
     }
     return delta;
+}
+
+static uint8_t volume_percent_to_raw(uint32_t percent) {
+    uint32_t clamped = percent > BATTERY_PERCENT_MAX ? BATTERY_PERCENT_MAX : percent;
+    return (uint8_t)((clamped * VOLUME_HARD_MAX + 50u) / BATTERY_PERCENT_MAX);
 }
 
 static void copy_text_bounded(char *destination, size_t capacity, const char *source) {
@@ -795,7 +802,8 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                 controller->pointer_mode = NP_PTR_VOLUME_PENDING;
                 controller->pointer_last_angle = atan2f((float)(event->y - SCREEN_CENTER_Y),
                                                         (float)(event->x - SCREEN_CENTER_X));
-                controller->pointer_volume_accum = (float)controller->volume_level;
+                controller->pointer_volume_accum =
+                    (float)home_normalize_volume_percent(controller->volume_level);
                 break;
             case NP_ZONE_QUEUE:
                 controller->pointer_mode = NP_PTR_QUEUE_PENDING;
@@ -859,18 +867,25 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                 /* fall through to apply initial angle delta */
 
             case NP_PTR_VOLUME_BEZEL: {
-                float angle = atan2f((float)event->y - 180.0f, (float)event->x - 180.0f);
-                float angle_delta = wrap_angle_delta(angle - controller->pointer_last_angle);
-                controller->pointer_last_angle = angle;
-                controller->pointer_volume_accum = clamp_f32(
-                    controller->pointer_volume_accum -
-                        (angle_delta / NP_VOLUME_BEZEL_FULL_ARC_RADIANS) * (float)VOLUME_HARD_MAX,
-                    0.0f, (float)VOLUME_HARD_MAX);
-                uint8_t next_volume = (uint8_t)lroundf(controller->pointer_volume_accum);
-                if (next_volume != controller->volume_level) {
-                    controller->volume_level = next_volume;
-                    if (volume_changed_out != NULL) {
-                        *volume_changed_out = true;
+                float offset_x = (float)event->x - (float)SCREEN_CENTER_X;
+                float offset_y = (float)event->y - (float)SCREEN_CENTER_Y;
+                float radius_sq = offset_x * offset_x + offset_y * offset_y;
+                if (radius_sq >= NP_VOLUME_MIN_RADIUS_PX * NP_VOLUME_MIN_RADIUS_PX) {
+                    float angle = atan2f(offset_y, offset_x);
+                    float angle_delta = wrap_angle_delta(angle - controller->pointer_last_angle);
+                    controller->pointer_last_angle = angle;
+                    controller->pointer_volume_accum = clamp_f32(
+                        controller->pointer_volume_accum -
+                            (angle_delta / NP_VOLUME_BEZEL_FULL_ARC_RADIANS) *
+                                NP_VOLUME_PERCENT_MAX,
+                        0.0f, NP_VOLUME_PERCENT_MAX);
+                    uint32_t next_percent = (uint32_t)lroundf(controller->pointer_volume_accum);
+                    uint8_t next_volume = volume_percent_to_raw(next_percent);
+                    if (next_volume != controller->volume_level) {
+                        controller->volume_level = next_volume;
+                        if (volume_changed_out != NULL) {
+                            *volume_changed_out = true;
+                        }
                     }
                 }
                 controller->volume_hud_hold_seconds = NP_VOLUME_HUD_HOLD_SECONDS;

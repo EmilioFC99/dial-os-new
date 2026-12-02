@@ -881,6 +881,7 @@ static void test_qol_visual_invariants(void) {
     np.volume_hud_alpha = 0.0f;
 
     /* Queue sheet: bottom hint text removed (y = 326 across x = 140..220 is uniform dimmed bg) */
+    snprintf(engine.context_title, sizeof(engine.context_title), "Album");
     np.queue_sheet_open = true;
     np.queue_sheet_progress = 1.0f;
     render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
@@ -890,6 +891,54 @@ static void test_qol_visual_invariants(void) {
         uint32_t px = pixels[render_map_coordinate_180(326u) * stride_pixels +
                              render_map_coordinate_180(logical_x)];
         TEST_ASSERT_EQ_U32(q_ref, px);
+    }
+
+    /* Queue header with context_title: tightened "TRACK ..." sits around y=78, clear at y=86..90 */
+    uint32_t hdr_bg_78 = pixels[render_map_coordinate_180(78u) * stride_pixels +
+                                render_map_coordinate_180(120u)];
+    bool found_track_at_78 = false;
+    for (uint32_t ly = 75u; ly <= 81u && !found_track_at_78; ly++) {
+        for (uint32_t lx = 130u; lx <= 230u; lx++) {
+            uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                 render_map_coordinate_180(lx)];
+            if (px != hdr_bg_78 && ((px >> 8u) & 0xFFu) > 0x20u) {
+                found_track_at_78 = true;
+                break;
+            }
+        }
+    }
+    TEST_ASSERT_TRUE(found_track_at_78);
+    for (uint32_t ly = 86u; ly <= 90u; ly++) {
+        for (uint32_t lx = 130u; lx <= 230u; lx++) {
+            uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                 render_map_coordinate_180(lx)];
+            TEST_ASSERT_TRUE(((px >> 8u) & 0xFFu) < 0x20u);
+        }
+    }
+
+    /* Queue header with empty context_title: collapses "TRACK ..." up to y=58, clearing y=75..81 */
+    engine.context_title[0] = '\0';
+    render_draw_now_playing_frame(&surface, &np, NULL, APPEARANCE_MODE_DARK);
+    uint32_t hdr_bg_58 = pixels[render_map_coordinate_180(58u) * stride_pixels +
+                                render_map_coordinate_180(120u)];
+    bool found_track_at_58 = false;
+    for (uint32_t ly = 55u; ly <= 61u && !found_track_at_58; ly++) {
+        for (uint32_t lx = 130u; lx <= 230u; lx++) {
+            uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                 render_map_coordinate_180(lx)];
+            if (px != hdr_bg_58 && ((px >> 8u) & 0xFFu) > 0x20u) {
+                found_track_at_58 = true;
+                break;
+            }
+        }
+    }
+    TEST_ASSERT_TRUE(found_track_at_58);
+    for (uint32_t ly = 75u; ly <= 81u; ly++) {
+        for (uint32_t lx = 130u; lx <= 230u; lx++) {
+            uint32_t px = pixels[render_map_coordinate_180(ly) * stride_pixels +
+                                 render_map_coordinate_180(lx)];
+            TEST_ASSERT_TRUE(((px >> 8u) & 0xFFu) < 0x20u);
+        }
     }
 
     /* 2. Home Menu: real album art stays visible at scroll=0.50f & battery icon colors */

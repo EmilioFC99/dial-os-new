@@ -1,7 +1,9 @@
 #include "test_runner.h"
 
+#include "home_screen.h"
 #include "now_playing_controller.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -732,10 +734,69 @@ static void test_volume_180_arc_and_quick_actions_overlay_hiding(void) {
     cleanup_ctrl_temp_dir(temp_directory);
 }
 
+static void test_volume_180_arc_linear_per_percent_and_center_guard(void) {
+    char temp_directory[128];
+    make_ctrl_temp_dir(temp_directory, sizeof(temp_directory));
+    struct library_db database;
+    TEST_ASSERT_TRUE(library_db_open(&database, temp_directory));
+
+    int64_t first_track_id = seed_ctrl_track(&database, "/m/1.flac", "Alpha", "Album A", 1u);
+    TEST_ASSERT_TRUE(library_db_recompute_aggregates(&database, NULL, 0u, NULL));
+
+    struct playback_engine engine;
+    playback_engine_initialize(&engine, &database);
+    struct playback_engine_effects effects;
+    struct library_db_collection all_collection = {LIBRARY_DB_COLLECTION_TRACKS_ALL, 0};
+    TEST_ASSERT_TRUE(playback_engine_launch_context(&engine, &all_collection, "All songs",
+                                                  first_track_id, false, false, &effects));
+
+    struct now_playing_controller controller;
+    now_playing_controller_initialize(&controller, &engine, &database, NULL);
+    now_playing_controller_enter(&controller, NP_RETURN_HOME, NP_OPEN_FROM_HOME, true, 0.0f, 0u);
+
+    bool volume_changed = false;
+    enum now_playing_action_kind action = NP_ACTION_NONE;
+
+    struct touch_event touch_down = {TOUCH_EVENT_DOWN, 330, 180, 100ull};
+    now_playing_controller_handle_touch(&controller, &touch_down, &effects, &volume_changed,
+                                        &action);
+
+    /* Sweep 180 degrees counterclockwise in 100 uniform 1.8-degree steps at r=150px.
+     * Note: first 1-2 steps stay within NP_VOLUME_BEZEL_START_MOVE_PX (6px), so once
+     * engaged (step >= 3, ~5.4 deg -> > 8.4px arc) every step must equal exactly k%. */
+    for (uint32_t step_index = 1u; step_index <= 100u; step_index++) {
+        double angle_rad = ((double)step_index / 100.0) * 3.14159265358979323846;
+        int32_t touch_x = (int32_t)llround(180.0 + 150.0 * cos(angle_rad));
+        int32_t touch_y = (int32_t)llround(180.0 - 150.0 * sin(angle_rad));
+        struct touch_event touch_move = {TOUCH_EVENT_MOVE, touch_x, touch_y,
+                                         100ull + (uint64_t)step_index * 20ull};
+        now_playing_controller_handle_touch(&controller, &touch_move, &effects, &volume_changed,
+                                            &action);
+        if (step_index >= 3u) {
+            TEST_ASSERT_EQ_U32(step_index,
+                               (uint32_t)home_normalize_volume_percent(controller.volume_level));
+        }
+    }
+    TEST_ASSERT_EQ_U32(120u, controller.volume_level);
+
+    /* Moving near center (r < 32px) while dragging volume must not spike volume */
+    struct touch_event center_move = {TOUCH_EVENT_MOVE, 182, 178, 2200ull};
+    now_playing_controller_handle_touch(&controller, &center_move, &effects, &volume_changed,
+                                        &action);
+    TEST_ASSERT_EQ_U32(120u, controller.volume_level);
+
+    struct touch_event touch_up = {TOUCH_EVENT_UP, 182, 178, 2220ull};
+    now_playing_controller_handle_touch(&controller, &touch_up, &effects, &volume_changed, &action);
+
+    library_db_close(&database);
+    cleanup_ctrl_temp_dir(temp_directory);
+}
+
 void run_now_playing_controller_tests(void) {
     printf("Suite: now_playing_controller\n");
     RUN_TEST(test_tap_seek_volume_and_6_level_back_stack);
     RUN_TEST(test_bezel_volume_swipe_and_audio_started_clock_sync);
     RUN_TEST(test_polar_touch_zones_disjoint_and_boundaries);
     RUN_TEST(test_volume_180_arc_and_quick_actions_overlay_hiding);
+    RUN_TEST(test_volume_180_arc_linear_per_percent_and_center_guard);
 }
