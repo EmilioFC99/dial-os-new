@@ -104,6 +104,9 @@
 #define VOLUME_HARD_MAX 120u
 #define VOLUME_HIGH_OUTPUT_THRESHOLD 102u
 #define BATTERY_PERCENT_MAX 100u
+#define BATTERY_LOW_PERCENT 25u
+#define BATTERY_CRITICAL_PERCENT 10u
+#define BATTERY_SEGMENT_COUNT 4u
 
 /* Verified V2.57 /dev/input/event0 (keys) and /dev/input/event1 (cst816t touch) constants */
 #define INPUT_EVENT_TYPE_SYN 0x00u      /* EV_SYN: synchronization event */

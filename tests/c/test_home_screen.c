@@ -1,6 +1,7 @@
 #include "test_runner.h"
 
 #include "home_screen.h"
+#include "constants.h"
 
 #include <math.h>
 
@@ -208,9 +209,18 @@ static void test_now_playing_idle_active_storage_and_library_transitions(void) {
     TEST_ASSERT_TRUE(controller.launch_target < 0.01f);
 }
 
+static void test_battery_threshold_constants(void) {
+    TEST_ASSERT_EQ_U32(10u, BATTERY_CRITICAL_PERCENT);
+    TEST_ASSERT_EQ_U32(25u, BATTERY_LOW_PERCENT);
+    TEST_ASSERT_EQ_U32(4u, BATTERY_SEGMENT_COUNT);
+    TEST_ASSERT_TRUE(BATTERY_CRITICAL_PERCENT < BATTERY_LOW_PERCENT);
+    TEST_ASSERT_TRUE(BATTERY_LOW_PERCENT < BATTERY_PERCENT_MAX);
+}
+
 void run_home_screen_tests(void) {
     printf("Suite: home_screen\n");
     RUN_TEST(test_volume_normalization_boundaries);
+    RUN_TEST(test_battery_threshold_constants);
     RUN_TEST(test_home_entry_and_cyclic_wheel_physics);
     RUN_TEST(test_home_tap_neighbor_and_inline_previews);
     RUN_TEST(test_now_playing_idle_active_storage_and_library_transitions);

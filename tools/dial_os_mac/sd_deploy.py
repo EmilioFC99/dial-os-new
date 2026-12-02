@@ -2,10 +2,50 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import sys
 from pathlib import Path
 
 from tools.dial_os_mac.elf import verify_mips_nan2008_binary
+
+MACOS_FCNTL_NOCACHE = 48  # F_NOCACHE on macOS (fcntl.h)
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Flush directory entry metadata (e.g. atomic rename) to the backing volume."""
+    try:
+        directory_descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(directory_descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(directory_descriptor)
+
+
+def _read_file_uncached(file_path: Path) -> bytes:
+    """Read file_path bypassing the macOS unified buffer cache when supported."""
+    file_descriptor = os.open(file_path, os.O_RDONLY)
+    try:
+        if sys.platform == "darwin":
+            try:
+                import fcntl
+
+                fcntl.fcntl(file_descriptor, MACOS_FCNTL_NOCACHE, 1)
+            except OSError:
+                pass
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(file_descriptor, 1024 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(file_descriptor)
 
 
 def _list_external_volumes(volumes_root: Path) -> list[Path]:
@@ -70,6 +110,15 @@ def deploy_ui_binary_to_sdcard(
 
     staging_path.chmod(0o755)
     os.replace(staging_path, target_path)
+    _fsync_directory(dialos_directory)
+
+    expected_sha256 = hashlib.sha256(binary_bytes).hexdigest()
+    actual_sha256 = hashlib.sha256(_read_file_uncached(target_path)).hexdigest()
+    if actual_sha256 != expected_sha256:
+        raise RuntimeError(
+            f"Deployed binary read-back mismatch on {target_path}: "
+            f"expected sha256={expected_sha256}, actual sha256={actual_sha256}"
+        )
 
     use_stock_path = dialos_directory / "use_stock"
     stock_flag_warning = False

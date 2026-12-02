@@ -1,5 +1,7 @@
 #include "now_playing_controller.h"
 
+#include "home_screen.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +33,11 @@ static float wrap_angle_delta(float delta) {
         delta += NP_TWO_PI;
     }
     return delta;
+}
+
+static uint8_t volume_percent_to_raw(uint32_t percent) {
+    uint32_t clamped = percent > BATTERY_PERCENT_MAX ? BATTERY_PERCENT_MAX : percent;
+    return (uint8_t)((clamped * VOLUME_HARD_MAX + 50u) / BATTERY_PERCENT_MAX);
 }
 
 static void copy_text_bounded(char *destination, size_t capacity, const char *source) {
@@ -397,11 +404,13 @@ bool now_playing_controller_step_back(struct now_playing_controller *controller,
     }
     if (controller->playlist_picker_open) {
         controller->playlist_picker_open = false;
+        controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
         return true;
     }
     if (controller->details_sheet_open) {
         controller->details_sheet_open = false;
         controller->details_lyrics_banner_active = false;
+        controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
         return true;
     }
     if (controller->queue_sheet_open) {
@@ -577,9 +586,10 @@ void now_playing_controller_step(struct now_playing_controller *controller, floa
         controller->is_seeking ? 18.0f : 13.0f, delta_seconds);
 
     /* Overlay springs */
+    bool show_quick_actions = (controller->quick_actions_open && !controller->details_sheet_open &&
+                               !controller->playlist_picker_open);
     controller->quick_actions_progress = approach_f32(
-        controller->quick_actions_progress, controller->quick_actions_open ? 1.0f : 0.0f, 14.0f,
-        delta_seconds);
+        controller->quick_actions_progress, show_quick_actions ? 1.0f : 0.0f, 14.0f, delta_seconds);
     controller->playlist_picker_progress = approach_f32(
         controller->playlist_picker_progress, controller->playlist_picker_open ? 1.0f : 0.0f,
         15.0f, delta_seconds);
@@ -792,7 +802,8 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                 controller->pointer_mode = NP_PTR_VOLUME_PENDING;
                 controller->pointer_last_angle = atan2f((float)(event->y - SCREEN_CENTER_Y),
                                                         (float)(event->x - SCREEN_CENTER_X));
-                controller->pointer_volume_accum = (float)controller->volume_level;
+                controller->pointer_volume_accum =
+                    (float)home_normalize_volume_percent(controller->volume_level);
                 break;
             case NP_ZONE_QUEUE:
                 controller->pointer_mode = NP_PTR_QUEUE_PENDING;
@@ -856,18 +867,25 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                 /* fall through to apply initial angle delta */
 
             case NP_PTR_VOLUME_BEZEL: {
-                float angle = atan2f((float)event->y - 180.0f, (float)event->x - 180.0f);
-                float angle_delta = wrap_angle_delta(angle - controller->pointer_last_angle);
-                controller->pointer_last_angle = angle;
-                controller->pointer_volume_accum = clamp_f32(
-                    controller->pointer_volume_accum -
-                        (angle_delta / NP_VOLUME_BEZEL_FULL_ARC_RADIANS) * (float)VOLUME_HARD_MAX,
-                    0.0f, (float)VOLUME_HARD_MAX);
-                uint8_t next_volume = (uint8_t)lroundf(controller->pointer_volume_accum);
-                if (next_volume != controller->volume_level) {
-                    controller->volume_level = next_volume;
-                    if (volume_changed_out != NULL) {
-                        *volume_changed_out = true;
+                float offset_x = (float)event->x - (float)SCREEN_CENTER_X;
+                float offset_y = (float)event->y - (float)SCREEN_CENTER_Y;
+                float radius_sq = offset_x * offset_x + offset_y * offset_y;
+                if (radius_sq >= NP_VOLUME_MIN_RADIUS_PX * NP_VOLUME_MIN_RADIUS_PX) {
+                    float angle = atan2f(offset_y, offset_x);
+                    float angle_delta = wrap_angle_delta(angle - controller->pointer_last_angle);
+                    controller->pointer_last_angle = angle;
+                    controller->pointer_volume_accum = clamp_f32(
+                        controller->pointer_volume_accum -
+                            (angle_delta / NP_VOLUME_BEZEL_FULL_ARC_RADIANS) *
+                                NP_VOLUME_PERCENT_MAX,
+                        0.0f, NP_VOLUME_PERCENT_MAX);
+                    uint32_t next_percent = (uint32_t)lroundf(controller->pointer_volume_accum);
+                    uint8_t next_volume = volume_percent_to_raw(next_percent);
+                    if (next_volume != controller->volume_level) {
+                        controller->volume_level = next_volume;
+                        if (volume_changed_out != NULL) {
+                            *volume_changed_out = true;
+                        }
                     }
                 }
                 controller->volume_hud_hold_seconds = NP_VOLUME_HUD_HOLD_SECONDS;
@@ -1154,6 +1172,7 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
             if (was_tap) {
                 if (event->x < 66 || event->x > 294 || event->y < 78 || event->y > 280) {
                     controller->playlist_picker_open = false;
+                    controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
                 } else if (row >= 0 && (uint32_t)row < controller->picker_count &&
                            controller->database != NULL && controller->engine != NULL &&
                            controller->engine->has_active_track) {
@@ -1171,6 +1190,7 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                                                             effects_out);
                     }
                     controller->playlist_picker_open = false;
+                    controller->quick_actions_idle_timer = NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS;
                 }
             }
             return;

@@ -6,6 +6,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.dial_os_mac.constants import ELF_FLAGS_OFFSET, ELF_MACHINE_MIPS, ELF_MIPS_NAN2008_FLAG
 from tools.dial_os_mac.sd_deploy import (
@@ -141,6 +142,28 @@ class TestSdDeploy(unittest.TestCase):
             set_stock_boot_mode(sd_volume, use_stock=False)
             self.assertFalse(flag_path.exists())
             self.assertEqual(sibling_file.read_bytes(), b"KEEP_ME")
+
+    def test_deploy_raises_runtime_error_when_uncached_readback_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temp_root = Path(temporary_directory)
+            sd_volume = temp_root / "SNOWSKY_SD"
+            sd_volume.mkdir()
+
+            source_binary = temp_root / "m0_mq_ui"
+            binary_bytes = build_valid_mips_nan2008_elf()
+            source_binary.write_bytes(binary_bytes)
+
+            corrupted_bytes = bytearray(binary_bytes)
+            corrupted_bytes[-1] ^= 0xFF
+
+            with mock.patch(
+                "tools.dial_os_mac.sd_deploy._read_file_uncached",
+                return_value=bytes(corrupted_bytes),
+            ):
+                with self.assertRaises(RuntimeError) as error_context:
+                    deploy_ui_binary_to_sdcard(source_binary, sd_volume)
+
+            self.assertIn("mismatch", str(error_context.exception).lower())
 
 
 if __name__ == "__main__":

@@ -83,14 +83,9 @@ static void test_geometry_formulas(void) {
     TEST_ASSERT_EQ_I32(0, library_resolve_rim_slice_index(-1.570796f));
     TEST_ASSERT_EQ_U32(1u, library_shortest_slice_distance(0u, 16u));
 
-    struct library_crate_bars_window bars;
-    library_compute_windowed_crate_bars(12u, 6.0f, &bars);
-    TEST_ASSERT_EQ_U32(7u, bars.window_count);
-    TEST_ASSERT_EQ_U32(3u, bars.start_index);
-
-    TEST_ASSERT_EQ_I32(-1, library_resolve_sort_wheel_hovered_mode(152.0f, 325.0f, 152.0f, 315.0f));
-    TEST_ASSERT_EQ_I32(-1, library_resolve_sort_wheel_hovered_mode(152.0f, 325.0f, 152.0f, 360.0f));
-    TEST_ASSERT_EQ_I32(2, library_resolve_sort_wheel_hovered_mode(152.0f, 325.0f, 152.0f, 249.0f));
+    TEST_ASSERT_EQ_I32(-1, library_resolve_sort_wheel_hovered_mode(180.0f, 325.0f, 180.0f, 315.0f));
+    TEST_ASSERT_EQ_I32(-1, library_resolve_sort_wheel_hovered_mode(180.0f, 325.0f, 180.0f, 360.0f));
+    TEST_ASSERT_EQ_I32(2, library_resolve_sort_wheel_hovered_mode(180.0f, 325.0f, 180.0f, 249.0f));
 }
 
 static void test_hub_bloom_scroll_preservation_and_playback(void) {
@@ -122,8 +117,13 @@ static void test_hub_bloom_scroll_preservation_and_playback(void) {
     send_tap(&ctrl, 172, 152, 2500ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_ACTION_OPEN_NOW_PLAYING, action.kind);
 
-    /* Open Album Tracklist Crystal Overlay via Note button (208, 325) */
-    send_tap(&ctrl, 208, 325, 3000ull, &action);
+    /* Open Album Tracklist Crystal Overlay via Swipe Up (180, 220) -> (180, 150) */
+    struct touch_event up_down = {TOUCH_EVENT_DOWN, 180, 220, 3000ull};
+    struct touch_event up_move = {TOUCH_EVENT_MOVE, 180, 150, 3040ull};
+    struct touch_event up_release = {TOUCH_EVENT_UP, 180, 150, 3080ull};
+    library_controller_handle_touch(&ctrl, &up_down, &action);
+    library_controller_handle_touch(&ctrl, &up_move, &action);
+    library_controller_handle_touch(&ctrl, &up_release, &action);
     TEST_ASSERT_EQ_I32(LIB_VIEW_TRACKS, library_controller_current_view(&ctrl)->kind);
     TEST_ASSERT_EQ_I32(LIB_TRACKS_ALBUM, library_controller_current_view(&ctrl)->source_type);
 
@@ -169,19 +169,19 @@ static void test_sort_wheel_quick_seek_and_long_press_overlays(void) {
     send_tap(&ctrl, 244, 152, 1000ull, &action);
     step_for_seconds(&ctrl, 0.6f);
 
-    send_tap(&ctrl, 152, 325, 2000ull, &action);
+    send_tap(&ctrl, 180, 325, 2000ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_REVERSE_ALPHABETICAL,
                        library_db_get_sort_mode(&db, LIBRARY_DB_SORT_SCOPE_ALBUMS));
     TEST_ASSERT_TRUE(ctrl.sort_toast_active);
     TEST_ASSERT_TRUE(action.state_dirty);
 
-    /* Hold Sort button 0.36s -> opens Radial Sort Wheel, drag to LIKED (top = 152, 249) */
-    struct touch_event s_down = {TOUCH_EVENT_DOWN, 152, 325, 3000ull};
+    /* Hold Sort button 0.36s -> opens Radial Sort Wheel, drag to LIKED (top = 180, 249) */
+    struct touch_event s_down = {TOUCH_EVENT_DOWN, 180, 325, 3000ull};
     library_controller_handle_touch(&ctrl, &s_down, &action);
     step_for_seconds(&ctrl, 0.40f);
     TEST_ASSERT_TRUE(ctrl.sort_wheel_open);
-    struct touch_event s_move = {TOUCH_EVENT_MOVE, 152, 249, 3420ull};
-    struct touch_event s_up = {TOUCH_EVENT_UP, 152, 249, 3460ull};
+    struct touch_event s_move = {TOUCH_EVENT_MOVE, 180, 249, 3420ull};
+    struct touch_event s_up = {TOUCH_EVENT_UP, 180, 249, 3460ull};
     library_controller_handle_touch(&ctrl, &s_move, &action);
     TEST_ASSERT_EQ_I32(2, ctrl.sort_wheel_hovered_slot);
     library_controller_handle_touch(&ctrl, &s_up, &action);
@@ -320,7 +320,12 @@ static void test_track_row_long_press_quick_action(void) {
     controller.view_stack[0].target_index = 1;
     send_tap(&controller, 244, 152, 4000ull, &action);
     step_for_seconds(&controller, 0.6f);
-    send_tap(&controller, 208, 325, 4700ull, &action);
+    struct touch_event swipe_up_down = {TOUCH_EVENT_DOWN, 180, 220, 4700ull};
+    struct touch_event swipe_up_move = {TOUCH_EVENT_MOVE, 180, 150, 4740ull};
+    struct touch_event swipe_up_release = {TOUCH_EVENT_UP, 180, 150, 4780ull};
+    library_controller_handle_touch(&controller, &swipe_up_down, &action);
+    library_controller_handle_touch(&controller, &swipe_up_move, &action);
+    library_controller_handle_touch(&controller, &swipe_up_release, &action);
     step_for_seconds(&controller, 0.35f);
     TEST_ASSERT_EQ_I32(LIB_TRACKS_ALBUM, library_controller_current_view(&controller)->source_type);
     struct touch_event album_row_down = {TOUCH_EVENT_DOWN, 180, 126, 5200ull};
@@ -362,7 +367,7 @@ static void test_track_row_long_press_quick_action(void) {
 
 static void test_favorites_excludes_liked_first_sort(void) {
     struct library_sort_wheel_slot slots[LIBRARY_SORT_MODE_COUNT];
-    uint32_t slot_count = library_compute_sort_wheel_slots_for_view(152.0f, 325.0f, true, slots);
+    uint32_t slot_count = library_compute_sort_wheel_slots_for_view(180.0f, 325.0f, true, slots);
     TEST_ASSERT_EQ_U32(4u, slot_count);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_ALPHABETICAL, slots[0].mode);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_REVERSE_ALPHABETICAL, slots[1].mode);
@@ -373,12 +378,12 @@ static void test_favorites_excludes_liked_first_sort(void) {
     }
 
     TEST_ASSERT_EQ_I32(
-        -1, library_resolve_sort_wheel_hovered_slot_for_view(152.0f, 325.0f, 152.0f, 315.0f, true));
+        -1, library_resolve_sort_wheel_hovered_slot_for_view(180.0f, 325.0f, 180.0f, 315.0f, true));
     TEST_ASSERT_EQ_I32(
-        -1, library_resolve_sort_wheel_hovered_slot_for_view(152.0f, 325.0f, 152.0f, 360.0f, true));
+        -1, library_resolve_sort_wheel_hovered_slot_for_view(180.0f, 325.0f, 180.0f, 360.0f, true));
     for (uint32_t idx = 0u; idx < slot_count; idx++) {
         int32_t hovered = library_resolve_sort_wheel_hovered_slot_for_view(
-            152.0f, 325.0f, slots[idx].center_x, slots[idx].center_y, true);
+            180.0f, 325.0f, slots[idx].center_x, slots[idx].center_y, true);
         TEST_ASSERT_EQ_I32((int32_t)idx, hovered);
     }
 
@@ -410,21 +415,21 @@ static void test_favorites_excludes_liked_first_sort(void) {
                        library_db_get_sort_mode(&db, LIBRARY_DB_SORT_SCOPE_ALBUMS));
 
     /* Tap-cycling Sort button skips LIBRARY_SORT_LIKED_FIRST */
-    send_tap(&controller, 152, 325, 2000ull, &action);
+    send_tap(&controller, 180, 325, 2000ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_REVERSE_ALPHABETICAL,
                        library_db_get_sort_mode(&db, LIBRARY_DB_SORT_SCOPE_ALBUMS));
-    send_tap(&controller, 152, 325, 2200ull, &action);
+    send_tap(&controller, 180, 325, 2200ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_RECENT,
                        library_db_get_sort_mode(&db, LIBRARY_DB_SORT_SCOPE_ALBUMS));
-    send_tap(&controller, 152, 325, 2400ull, &action);
+    send_tap(&controller, 180, 325, 2400ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_OLDEST,
                        library_db_get_sort_mode(&db, LIBRARY_DB_SORT_SCOPE_ALBUMS));
-    send_tap(&controller, 152, 325, 2600ull, &action);
+    send_tap(&controller, 180, 325, 2600ull, &action);
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_ALPHABETICAL,
                        library_db_get_sort_mode(&db, LIBRARY_DB_SORT_SCOPE_ALBUMS));
 
     /* Holding Sort button opens 4-slot wheel; slot 2 selects MOST RECENT, slot 3 selects OLDEST */
-    struct touch_event wheel_down = {TOUCH_EVENT_DOWN, 152, 325, 3000ull};
+    struct touch_event wheel_down = {TOUCH_EVENT_DOWN, 180, 325, 3000ull};
     library_controller_handle_touch(&controller, &wheel_down, &action);
     step_for_seconds(&controller, 0.40f);
     TEST_ASSERT_TRUE(controller.sort_wheel_open);
@@ -439,7 +444,7 @@ static void test_favorites_excludes_liked_first_sort(void) {
     TEST_ASSERT_EQ_I32(LIBRARY_SORT_RECENT,
                        library_db_get_sort_mode(&db, LIBRARY_DB_SORT_SCOPE_ALBUMS));
 
-    struct touch_event wheel2_down = {TOUCH_EVENT_DOWN, 152, 325, 4000ull};
+    struct touch_event wheel2_down = {TOUCH_EVENT_DOWN, 180, 325, 4000ull};
     library_controller_handle_touch(&controller, &wheel2_down, &action);
     step_for_seconds(&controller, 0.40f);
     struct touch_event wheel2_move = {TOUCH_EVENT_MOVE, (int32_t)lroundf(slots[3].center_x),
@@ -514,6 +519,111 @@ static void test_sliding_window_prefetch_beyond_96_rows(void) {
     (void)system(rm_cmd);
 }
 
+static void test_albums_sort_pill_and_swipe_up_down(void) {
+    struct library_db database;
+    char database_path[128];
+    build_test_db(&database, database_path, sizeof(database_path));
+
+    struct library_controller controller;
+    library_controller_initialize(&controller, &database, NULL);
+    struct library_controller_action action;
+
+    /* Open main Albums crate and verify top counter subtitle "01 / 04" updates on focus */
+    controller.view_stack[0].scroll_position = 1.0f;
+    controller.view_stack[0].target_index = 1;
+    send_tap(&controller, 244, 152, 1000ull, &action);
+    step_for_seconds(&controller, 0.6f);
+    struct library_view_frame *albums_view = &controller.view_stack[controller.stack_depth - 1u];
+    TEST_ASSERT_EQ_I32(LIB_VIEW_ALBUMS, albums_view->kind);
+    TEST_ASSERT_EQ_STR("01 / 04", albums_view->subtitle);
+
+    albums_view->scroll_position = 1.0f;
+    albums_view->target_index = 1;
+    step_for_seconds(&controller, 0.1f);
+    TEST_ASSERT_EQ_STR("02 / 04", albums_view->subtitle);
+
+    albums_view->scroll_position = 0.0f;
+    albums_view->target_index = 0;
+    step_for_seconds(&controller, 0.1f);
+    TEST_ASSERT_EQ_STR("01 / 04", albums_view->subtitle);
+
+    /* Wider pill hits at x=142 and x=218 cycle sort; x=240 misses */
+    send_tap(&controller, 142, (int32_t)LIBRARY_CRATE_SORT_BTN_Y, 2000ull, &action);
+    TEST_ASSERT_EQ_I32(LIBRARY_SORT_REVERSE_ALPHABETICAL,
+                       library_db_get_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_ALBUMS));
+    send_tap(&controller, 218, (int32_t)LIBRARY_CRATE_SORT_BTN_Y, 2200ull, &action);
+    TEST_ASSERT_EQ_I32(LIBRARY_SORT_LIKED_FIRST,
+                       library_db_get_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_ALBUMS));
+    send_tap(&controller, 240, (int32_t)LIBRARY_CRATE_SORT_BTN_Y, 2400ull, &action);
+    TEST_ASSERT_EQ_I32(LIBRARY_SORT_LIKED_FIRST,
+                       library_db_get_sort_mode(&database, LIBRARY_DB_SORT_SCOPE_ALBUMS));
+
+    /* Short drag upward (< 38px) does not open Album Tracklist */
+    struct touch_event short_down = {TOUCH_EVENT_DOWN, 180, 220, 3000ull};
+    struct touch_event short_move = {TOUCH_EVENT_MOVE, 180, 200, 3030ull};
+    struct touch_event short_up = {TOUCH_EVENT_UP, 180, 200, 3060ull};
+    library_controller_handle_touch(&controller, &short_down, &action);
+    library_controller_handle_touch(&controller, &short_move, &action);
+    library_controller_handle_touch(&controller, &short_up, &action);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_ALBUMS, library_controller_current_view(&controller)->kind);
+
+    /* Swipe up from lower rim outside pill (110, 275) -> (110, 215) opens Album Tracklist */
+    struct touch_event rim_down = {TOUCH_EVENT_DOWN, 110, 275, 3200ull};
+    struct touch_event rim_move = {TOUCH_EVENT_MOVE, 110, 215, 3240ull};
+    struct touch_event rim_up = {TOUCH_EVENT_UP, 110, 215, 3280ull};
+    library_controller_handle_touch(&controller, &rim_down, &action);
+    TEST_ASSERT_EQ_I32(LIB_PTR_RIM_PENDING, controller.pointer_mode);
+    library_controller_handle_touch(&controller, &rim_move, &action);
+    TEST_ASSERT_EQ_I32(LIB_PTR_CRATE_SWIPE_UP, controller.pointer_mode);
+    library_controller_handle_touch(&controller, &rim_up, &action);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_TRACKS, library_controller_current_view(&controller)->kind);
+    TEST_ASSERT_EQ_I32(LIB_TRACKS_ALBUM, library_controller_current_view(&controller)->source_type);
+
+    /* Header swipe down (180, 50) -> (180, 100) dismisses back to Albums */
+    struct touch_event hdr_down = {TOUCH_EVENT_DOWN, 180, 50, 3500ull};
+    struct touch_event hdr_move = {TOUCH_EVENT_MOVE, 180, 100, 3540ull};
+    struct touch_event hdr_up = {TOUCH_EVENT_UP, 180, 100, 3580ull};
+    library_controller_handle_touch(&controller, &hdr_down, &action);
+    TEST_ASSERT_EQ_I32(LIB_PTR_ALBUM_TRACKS_HEADER, controller.pointer_mode);
+    library_controller_handle_touch(&controller, &hdr_move, &action);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_ALBUMS, library_controller_current_view(&controller)->kind);
+    library_controller_handle_touch(&controller, &hdr_up, &action);
+
+    /* Re-open via center swipe up, then test scrolled-list swipe-down non-dismiss */
+    struct touch_event center_down = {TOUCH_EVENT_DOWN, 180, 220, 4000ull};
+    struct touch_event center_move = {TOUCH_EVENT_MOVE, 180, 150, 4040ull};
+    struct touch_event center_up = {TOUCH_EVENT_UP, 180, 150, 4080ull};
+    library_controller_handle_touch(&controller, &center_down, &action);
+    library_controller_handle_touch(&controller, &center_move, &action);
+    library_controller_handle_touch(&controller, &center_up, &action);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_TRACKS, library_controller_current_view(&controller)->kind);
+
+    controller.view_stack[controller.stack_depth - 1u].scroll_position = 1.5f;
+    controller.view_stack[controller.stack_depth - 1u].target_index = 1;
+    struct touch_event list_down = {TOUCH_EVENT_DOWN, 180, 140, 4300ull};
+    struct touch_event list_move = {TOUCH_EVENT_MOVE, 180, 230, 4340ull};
+    struct touch_event list_up = {TOUCH_EVENT_UP, 180, 230, 4380ull};
+    library_controller_handle_touch(&controller, &list_down, &action);
+    library_controller_handle_touch(&controller, &list_move, &action);
+    library_controller_handle_touch(&controller, &list_up, &action);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_TRACKS, library_controller_current_view(&controller)->kind);
+
+    /* At top of list (scroll_position <= 0.05), swipe down >= 68px dismisses to Albums */
+    controller.view_stack[controller.stack_depth - 1u].scroll_position = 0.0f;
+    controller.view_stack[controller.stack_depth - 1u].target_index = 0;
+    struct touch_event top_down = {TOUCH_EVENT_DOWN, 180, 140, 4600ull};
+    struct touch_event top_move = {TOUCH_EVENT_MOVE, 180, 230, 4640ull};
+    struct touch_event top_up = {TOUCH_EVENT_UP, 180, 230, 4680ull};
+    library_controller_handle_touch(&controller, &top_down, &action);
+    library_controller_handle_touch(&controller, &top_move, &action);
+    library_controller_handle_touch(&controller, &top_up, &action);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_ALBUMS, library_controller_current_view(&controller)->kind);
+
+    library_controller_destroy(&controller);
+    library_db_close(&database);
+    (void)unlink(database_path);
+}
+
 void run_library_controller_tests(void) {
     printf("Suite: library_controller\n");
     RUN_TEST(test_geometry_formulas);
@@ -522,4 +632,5 @@ void run_library_controller_tests(void) {
     RUN_TEST(test_track_row_long_press_quick_action);
     RUN_TEST(test_favorites_excludes_liked_first_sort);
     RUN_TEST(test_sliding_window_prefetch_beyond_96_rows);
+    RUN_TEST(test_albums_sort_pill_and_swipe_up_down);
 }

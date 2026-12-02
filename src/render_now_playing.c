@@ -342,13 +342,19 @@ static void draw_lyrics_overlay(const struct framebuffer_surface *surface,
     }
 }
 
+static float compute_quick_actions_visible_alpha(const struct now_playing_controller *controller) {
+    return controller->quick_actions_progress *
+           (1.0f - fmaxf(controller->details_sheet_progress, controller->playlist_picker_progress));
+}
+
 static void draw_seek_and_edge_ring(const struct framebuffer_surface *surface,
                                     const struct now_playing_controller *controller,
                                     const struct appearance_palette *palette) {
     if (controller->engine == NULL || !controller->engine->has_active_track) {
         return;
     }
-    float ring_alpha = controller->open_transition_progress;
+    float ring_alpha =
+        compute_quick_actions_visible_alpha(controller) * controller->open_transition_progress;
     if (ring_alpha > ALPHA_VISIBILITY_THRESHOLD) {
         render_draw_arc_aa(surface, 180.0f, 180.0f, 178.5f, 1.6f, 0.0f, FULL_CIRCLE_RADIANS,
                            palette->ink_primary, ring_alpha * 0.20f);
@@ -427,7 +433,7 @@ static void draw_seek_and_edge_ring(const struct framebuffer_surface *surface,
 static void draw_quick_actions(const struct framebuffer_surface *surface,
                                const struct now_playing_controller *controller,
                                const struct appearance_palette *palette, bool is_dark) {
-    float alpha = controller->quick_actions_progress;
+    float alpha = compute_quick_actions_visible_alpha(controller);
     if (alpha <= ALPHA_VISIBILITY_THRESHOLD || controller->engine == NULL) {
         return;
     }
@@ -848,13 +854,20 @@ static void draw_queue_sheet(const struct framebuffer_surface *surface,
 
     render_draw_filled_rect_alpha(surface, 162.0f, 24.0f + y_off, 36.0f, 3.0f,
                                   palette->hairline_strong, ease);
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "QUEUE", 180.0f, 44.0f + y_off,
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "QUEUE", 180.0f, 42.0f + y_off,
                            TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->signal_highlight, ease);
 
-    struct clip_rect ctx_clip = {71, (int32_t)(52.0f + y_off), 289, (int32_t)(82.0f + y_off)};
-    render_draw_marquee_text_rect_clipped(
-        surface, FONT_STYLE_DISPLAY_18, controller->engine->context_title, 180.0f, 67.0f + y_off,
-        218.0f, controller->elapsed_seconds, &ctx_clip, palette->ink_primary, ease);
+    bool has_context_title = (controller->engine->context_title[0] != '\0');
+    float subtitle_y = has_context_title ? (78.0f + y_off) : (58.0f + y_off);
+    int32_t list_clip_top = has_context_title ? 92 : 72;
+    float first_row_y = has_context_title ? 120.0f : 102.0f;
+
+    if (has_context_title) {
+        struct clip_rect ctx_clip = {71, (int32_t)(49.0f + y_off), 289, (int32_t)(73.0f + y_off)};
+        render_draw_marquee_text_rect_clipped(
+            surface, FONT_STYLE_DISPLAY_18, controller->engine->context_title, 180.0f, 61.0f + y_off,
+            218.0f, controller->elapsed_seconds, &ctx_clip, palette->ink_primary, ease);
+    }
 
     char sub[64];
     snprintf(sub, sizeof(sub), "TRACK %02u OF %02u%s%s",
@@ -864,13 +877,13 @@ static void draw_queue_sheet(const struct framebuffer_surface *surface,
              controller->engine->repeat_mode == PLAYBACK_REPEAT_ALL
                  ? " · REP ALL"
                  : (controller->engine->repeat_mode == PLAYBACK_REPEAT_ONE ? " · REP 1" : ""));
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_9, sub, 180.0f, 87.0f + y_off,
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_9, sub, 180.0f, subtitle_y,
                            TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->ink_secondary, ease);
 
-    struct clip_rect list_clip = {24, 102, 336, 316};
+    struct clip_rect list_clip = {24, list_clip_top, 336, 332};
     uint32_t total = controller->engine->queue_total;
     for (uint32_t idx = 0u; idx < total; idx++) {
-        float row_y = 130.0f + ((float)idx - controller->queue_scroll) * 58.0f + y_off;
+        float row_y = first_row_y + ((float)idx - controller->queue_scroll) * 58.0f + y_off;
         if (row_y < 76.0f || row_y > 340.0f) {
             continue;
         }
@@ -932,10 +945,6 @@ static void draw_queue_sheet(const struct framebuffer_surface *surface,
                                             TEXT_BASELINE_MIDDLE, &list_clip, palette->ink_secondary,
                                             row_alpha);
     }
-
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "SWIPE DOWN OR LEFT EDGE TO CLOSE", 180.0f,
-                           326.0f + y_off, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
-                           palette->ink_secondary, ease);
 }
 
 static void draw_volume_hud(const struct framebuffer_surface *surface,
@@ -948,27 +957,17 @@ static void draw_volume_hud(const struct framebuffer_surface *surface,
     uint8_t percent = home_normalize_volume_percent(controller->volume_level);
     bool high_output = (controller->volume_level > VOLUME_HIGH_OUTPUT_THRESHOLD);
     uint32_t hud_col = high_output ? palette->signal_alert : palette->signal_highlight;
-
-    /* Curved right-bezel track */
-    render_draw_arc_aa(surface, 180.0f, 180.0f, 166.0f, 7.0f, -0.48f, 0.48f, 0xFF060709u,
-                       0.65f * alpha);
-    render_draw_arc_aa(surface, 180.0f, 180.0f, 166.0f, 3.0f, -0.48f, 0.48f,
-                       palette->hairline_strong, 0.8f * alpha);
-    float limit_ang = 0.48f - 0.85f * 0.96f;
-    render_draw_line_aa(surface, 180.0f + cosf(limit_ang) * 161.0f,
-                        180.0f + sinf(limit_ang) * 161.0f, 180.0f + cosf(limit_ang) * 171.0f,
-                        180.0f + sinf(limit_ang) * 171.0f, 2.0f, palette->signal_alert, alpha);
     float ratio = (float)controller->volume_level / (float)VOLUME_HARD_MAX;
-    float knob_ang = 0.48f - ratio * 0.96f;
-    render_draw_arc_aa(surface, 180.0f, 180.0f, 166.0f, 3.5f, knob_ang, 0.48f, hud_col, alpha);
-    render_draw_filled_rect_alpha(surface, 180.0f + cosf(knob_ang) * 166.0f - 3.5f,
-                                  180.0f + sinf(knob_ang) * 166.0f - 3.5f, 7.0f, 7.0f, hud_col,
-                                  alpha);
 
     /* Centered circular medallion */
     render_draw_filled_circle_aa(surface, 180.0f, 180.0f, 58.0f, 0xFF0E1117u, 0.94f * alpha);
     render_draw_arc_aa(surface, 180.0f, 180.0f, 54.0f, 2.5f, 0.0f, FULL_CIRCLE_RADIANS,
                        0xFF232833u, alpha);
+    float high_output_ratio = (float)VOLUME_HIGH_OUTPUT_THRESHOLD / (float)VOLUME_HARD_MAX;
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 54.0f, 3.0f,
+                       TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS * high_output_ratio,
+                       TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS, palette->signal_alert,
+                       0.35f * alpha);
     if (ratio > 0.01f) {
         render_draw_arc_aa(surface, 180.0f, 180.0f, 54.0f, 3.2f, TOP_ANGLE_RADIANS,
                            TOP_ANGLE_RADIANS + FULL_CIRCLE_RADIANS * ratio, hud_col, alpha);

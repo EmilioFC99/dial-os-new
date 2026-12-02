@@ -24,7 +24,7 @@
 
 extern char **environ;
 
-static uint8_t crash_alt_stack_storage[CRASH_ALT_STACK_BYTES];
+static _Alignas(16) uint8_t crash_alt_stack_storage[CRASH_ALT_STACK_BYTES];
 static uint64_t crash_boot_start_ms = 0ull;
 static volatile sig_atomic_t crash_ui_state_mirror = 0;
 
@@ -267,8 +267,12 @@ static void fatal_signal_handler(int signal_number, siginfo_t *signal_info, void
         .crash_count = new_crash_count,
     };
 
-    (void)crash_write_log_atomic(&record, is_sdcard_mounted(), PATH_SDCARD_DIALOS_DIRECTORY,
+    bool sd_mounted = is_sdcard_mounted();
+    (void)crash_write_log_atomic(&record, sd_mounted, PATH_SDCARD_DIALOS_DIRECTORY,
                                  PATH_SDCARD_CRASH_LOG_TEMP, PATH_SDCARD_CRASH_LOG);
+    (void)crash_append_log_line(&record, sd_mounted, PATH_SDCARD_DIALOS_DIRECTORY,
+                                PATH_SDCARD_EVENT_LOG);
+    (void)crash_append_log_line(&record, true, NULL, PATH_TMP_EVENT_LOG);
     _exit(SIGNAL_EXIT_OFFSET + signal_number);
 }
 
