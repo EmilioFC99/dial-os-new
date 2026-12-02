@@ -288,6 +288,8 @@ static void reset_bloom_and_pointer(struct keyboard_controller *controller) {
     controller->hovered_key_index = -1;
     controller->diacritic_base_letter = '\0';
     controller->pressed_utility = KEYBOARD_UTIL_NONE;
+    controller->pointer_started_in_left_edge = false;
+    controller->pointer_started_in_left_broad = false;
     controller->back_swipe_progress = 0.0f;
     controller->diacritic_hold_seconds = 0.0f;
     controller->backspace_hold_seconds = 0.0f;
@@ -512,6 +514,9 @@ void keyboard_controller_handle_touch(struct keyboard_controller *controller,
         controller->pointer_active = true;
         controller->pointer_start_x = event->x;
         controller->pointer_start_y = event->y;
+        controller->pointer_started_in_left_edge = (event->x <= KEYBOARD_LEFT_EDGE_BEZEL_MAX_X);
+        controller->pointer_started_in_left_broad =
+            (event->x <= KEYBOARD_LEFT_EDGE_SWIPE_BROAD_MAX_X);
         controller->diacritic_hold_seconds = 0.0f;
 
         if (event->y < KEYBOARD_TOP_DOME_MAX_Y && event->x <= KEYBOARD_BACK_SWIPE_ZONE_MAX_X) {
@@ -581,6 +586,28 @@ void keyboard_controller_handle_touch(struct keyboard_controller *controller,
                 pull_distance = 0.0f;
             }
             float ratio = pull_distance / KEYBOARD_BACK_SWIPE_PULL_PX;
+            controller->back_swipe_progress = (ratio > 1.0f) ? 1.0f : ratio;
+            return;
+        }
+
+        float dx_total = (float)(event->x - controller->pointer_start_x);
+        float dy_total = (float)(event->y - controller->pointer_start_y);
+        bool bezel_back_swipe =
+            controller->pointer_started_in_left_edge &&
+            dx_total >= KEYBOARD_LEFT_EDGE_DRAG_THRESHOLD_PX &&
+            dx_total > fabsf(dy_total) * 1.35f;
+        bool broad_back_swipe =
+            controller->pointer_started_in_left_broad &&
+            dx_total >= KEYBOARD_LEFT_EDGE_BROAD_DRAG_THRESHOLD_PX &&
+            dx_total > fabsf(dy_total) * 1.5f &&
+            hit_test_bloom_key(controller, event->x, event->y) < 0;
+        if (bezel_back_swipe || broad_back_swipe) {
+            controller->interaction_state = KEYBOARD_STATE_BACK_SWIPE;
+            controller->active_sector_index = -1;
+            controller->hovered_key_index = -1;
+            controller->diacritic_base_letter = '\0';
+            controller->pressed_utility = KEYBOARD_UTIL_NONE;
+            float ratio = dx_total / KEYBOARD_BACK_SWIPE_PULL_PX;
             controller->back_swipe_progress = (ratio > 1.0f) ? 1.0f : ratio;
             return;
         }

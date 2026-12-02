@@ -316,6 +316,24 @@ static void test_bloom_geometry_password_and_back_swipe(void) {
     send_touch(&controller, TOUCH_EVENT_UP, 110, 70);
     TEST_ASSERT_EQ_U32(1u, capture.cancel_count);
     TEST_ASSERT_FALSE(controller.active);
+
+    /* Mid-left bezel swipe (x <= 38) cancels cleanly */
+    keyboard_controller_open(&controller, &config);
+    send_touch(&controller, TOUCH_EVENT_DOWN, 22, 180);
+    send_touch(&controller, TOUCH_EVENT_MOVE, 100, 182);
+    TEST_ASSERT_EQ_I32(KEYBOARD_STATE_BACK_SWIPE, controller.interaction_state);
+    send_touch(&controller, TOUCH_EVENT_UP, 100, 182);
+    TEST_ASSERT_EQ_U32(2u, capture.cancel_count);
+    TEST_ASSERT_FALSE(controller.active);
+
+    /* Wide-thumb left swipe (x <= 68) past bloom cancels cleanly */
+    keyboard_controller_open(&controller, &config);
+    send_touch(&controller, TOUCH_EVENT_DOWN, 52, 180);
+    send_touch(&controller, TOUCH_EVENT_MOVE, 260, 184);
+    TEST_ASSERT_EQ_I32(KEYBOARD_STATE_BACK_SWIPE, controller.interaction_state);
+    send_touch(&controller, TOUCH_EVENT_UP, 260, 184);
+    TEST_ASSERT_EQ_U32(3u, capture.cancel_count);
+    TEST_ASSERT_FALSE(controller.active);
 }
 
 void run_keyboard_controller_tests(void) {

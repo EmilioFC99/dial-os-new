@@ -2010,15 +2010,8 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
                                  "HOLD A SONG ROW TO FAVORITE", 152.0f, false,
                                  controller->elapsed_seconds, palette, is_dark, body_alpha);
             } else if (view->kind == LIB_VIEW_PLAYLISTS && view->item_count == 0u) {
-                draw_empty_state(surface, LIB_HUB_PLAYLISTS, "No Playlists",
-                                 "CREATE A MIX ON DISC", 130.0f, false,
+                draw_empty_state(surface, LIB_HUB_PLAYLISTS, "No Playlists", "", 152.0f, false,
                                  controller->elapsed_seconds, palette, is_dark, body_alpha);
-                render_draw_chamfer_plate_filled_aa(surface, 108.0f, 214.0f, 144.0f, 38.0f, 7.0f,
-                                                    palette->signal_highlight, body_alpha);
-                render_draw_text_alpha(surface, FONT_STYLE_MONO_10, "+ NEW PLAYLIST",
-                                       (float)SCREEN_CENTER_X, 233.5f, TEXT_ALIGN_CENTER,
-                                       TEXT_BASELINE_MIDDLE, palette->signal_highlight_ink,
-                                       body_alpha);
             } else if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST &&
                        view->item_count == 0u) {
                 draw_empty_state(surface, LIB_HUB_PLAYLISTS, "Empty Mix",

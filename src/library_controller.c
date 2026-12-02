@@ -2648,9 +2648,7 @@ void library_controller_handle_touch(struct library_controller *controller,
                 apply_sort_mode_for_current_view(controller, next_mode, action_out);
                 return;
             }
-            if (library_hit_test_bottom_arc_right(event->x, event->y) ||
-                (view->item_count == 0u && abs(event->x - (int32_t)SCREEN_CENTER_X) <= 76 &&
-                 event->y >= 214 && event->y <= 254)) {
+            if (library_hit_test_bottom_arc_right(event->x, event->y)) {
                 if (action_out != NULL) {
                     action_out->kind = LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_PLAYLIST;
                 }

@@ -35,6 +35,10 @@
 #define KEYBOARD_TOP_DOME_MAX_Y 105
 #define KEYBOARD_BACK_SWIPE_ZONE_MAX_X 115
 #define KEYBOARD_BACK_SWIPE_DRAG_THRESHOLD_PX 14.0f
+#define KEYBOARD_LEFT_EDGE_BEZEL_MAX_X 38
+#define KEYBOARD_LEFT_EDGE_SWIPE_BROAD_MAX_X 68
+#define KEYBOARD_LEFT_EDGE_DRAG_THRESHOLD_PX 20.0f
+#define KEYBOARD_LEFT_EDGE_BROAD_DRAG_THRESHOLD_PX 90.0f
 #define KEYBOARD_BACK_SWIPE_PULL_PX 96.0f
 #define KEYBOARD_BACK_SWIPE_COMMIT_RATIO 0.45f
 
@@ -146,6 +150,8 @@ struct keyboard_controller {
     float back_swipe_progress;
 
     bool pointer_active;
+    bool pointer_started_in_left_edge;
+    bool pointer_started_in_left_broad;
     int32_t pointer_start_x;
     int32_t pointer_start_y;
 
