@@ -249,8 +249,65 @@ static void test_gapless_slice_advance_ephemeral_and_reboot_resume(void) {
     cleanup_temp_dir(dir_path);
 }
 
+static void test_playlist_rename_sort_and_random_shuffle_start(void) {
+    char dir_path[128];
+    make_temp_dir(dir_path, sizeof(dir_path));
+    struct library_db db;
+    TEST_ASSERT_TRUE(library_db_open(&db, dir_path));
+
+    int64_t track_ids[6];
+    for (int idx = 0; idx < 6; idx++) {
+        char path[64];
+        char title[32];
+        snprintf(path, sizeof(path), "/m/pl/%d.flac", idx);
+        snprintf(title, sizeof(title), "Track %c", 'A' + idx);
+        track_ids[idx] =
+            add_test_track(&db, path, title, "Art", "Alb", (uint16_t)(idx + 1), 120u);
+    }
+    int64_t pl_id = 0;
+    TEST_ASSERT_TRUE(library_db_create_playlist(&db, "Mix One", 1000, &pl_id));
+    TEST_ASSERT_TRUE(library_db_apply_playlist_tracks_diff(&db, pl_id, track_ids, 6u, NULL, 0u));
+
+    struct library_db_collection col = {LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST, pl_id};
+    struct playback_engine engine;
+    playback_engine_initialize(&engine, &db);
+    struct playback_engine_effects effects;
+
+    /* 1. Shuffle launch with anchor_track_id=0 picks a random first track across launches */
+    int64_t first_seen = 0;
+    bool saw_different_first = false;
+    for (int attempt = 0; attempt < 20; attempt++) {
+        TEST_ASSERT_TRUE(
+            playback_engine_launch_context(&engine, &col, "Mix One", 0, true, true, &effects));
+        TEST_ASSERT_TRUE(engine.shuffle_enabled);
+        if (attempt == 0) {
+            first_seen = engine.active_track.track_id;
+        } else if (engine.active_track.track_id != first_seen) {
+            saw_different_first = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(saw_different_first);
+
+    /* 2. Sequential launch + rename + sort change updates context_title and sequential order */
+    TEST_ASSERT_TRUE(playback_engine_launch_context(&engine, &col, "Mix One", track_ids[0], true,
+                                                  false, &effects));
+    TEST_ASSERT_TRUE(library_db_rename_playlist(&db, pl_id, "Mix Two"));
+    TEST_ASSERT_TRUE(
+        library_db_set_playlist_sort_mode(&db, pl_id, LIBRARY_SORT_REVERSE_ALPHABETICAL));
+    playback_engine_on_playlist_mutated(&engine, pl_id, false, &effects);
+    TEST_ASSERT_EQ_STR("Mix Two", engine.context_title);
+    struct library_db_track_details q0;
+    TEST_ASSERT_TRUE(library_db_get_queue_track(&db, 0u, &q0));
+    TEST_ASSERT_EQ_STR("Track F", q0.title);
+
+    library_db_close(&db);
+    cleanup_temp_dir(dir_path);
+}
+
 void run_playback_engine_tests(void) {
     printf("Suite: playback_engine\n");
     RUN_TEST(test_launch_3s_rule_and_repeat_matrix);
     RUN_TEST(test_gapless_slice_advance_ephemeral_and_reboot_resume);
+    RUN_TEST(test_playlist_rename_sort_and_random_shuffle_start);
 }

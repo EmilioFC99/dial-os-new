@@ -595,6 +595,12 @@ void playback_engine_on_playlist_mutated(struct playback_engine *engine, int64_t
         stop_to_idle_with_toast(engine, "PLAYLIST DELETED", effects_out);
         return;
     }
+    char updated_title[TRACK_METADATA_TEXT_CAPACITY];
+    if (library_db_get_playlist_name(engine->database, playlist_id, updated_title,
+                                     sizeof(updated_title)) &&
+        updated_title[0] != '\0') {
+        copy_text_bounded(engine->context_title, sizeof(engine->context_title), updated_title);
+    }
     reconcile_active_collection(engine);
     sync_play_mode_effect(engine, effects_out);
 }
