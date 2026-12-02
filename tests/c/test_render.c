@@ -8,6 +8,7 @@
 #include "library_db.h"
 #include "render.h"
 #include "render_home.h"
+#include "render_keyboard.h"
 #include "render_library.h"
 #include "render_now_playing.h"
 #include "render_primitives.h"
@@ -1074,6 +1075,46 @@ static void test_qol_visual_invariants(void) {
     free(pixels);
 }
 
+static void test_keyboard_screens_dark_and_light(void) {
+    const uint32_t stride_pixels = 384u;
+    uint32_t *pixels = malloc(stride_pixels * SCREEN_HEIGHT * sizeof(uint32_t));
+    TEST_ASSERT_TRUE(pixels != NULL);
+    struct framebuffer_surface surface = {.pixels = pixels, .stride_pixels = stride_pixels};
+
+    const struct appearance_palette *dark = theme_get_palette(APPEARANCE_MODE_DARK);
+    const struct appearance_palette *light = theme_get_palette(APPEARANCE_MODE_LIGHT);
+
+    struct keyboard_controller controller;
+    keyboard_controller_initialize(&controller);
+    struct keyboard_config config = {
+        .title = "NEW PLAYLIST",
+        .initial_text = "Late Night",
+        .max_length = 48u,
+        .initial_mode = KEYBOARD_MODE_ALPHA_SHIFT,
+    };
+    keyboard_controller_open(&controller, &config);
+
+    /* 1. Resting Dark Mode */
+    render_draw_keyboard_frame(&surface, &controller, APPEARANCE_MODE_DARK);
+    assert_full_canvas_and_content_present(pixels, stride_pixels, dark->canvas);
+
+    /* 2. Active Bloom + Hover Light Mode */
+    controller.active_sector_index = 5;
+    controller.hovered_key_index = 1;
+    controller.interaction_state = KEYBOARD_STATE_SLIDE_HOVER;
+    render_draw_keyboard_frame(&surface, &controller, APPEARANCE_MODE_LIGHT);
+    assert_full_canvas_and_content_present(pixels, stride_pixels, light->canvas);
+
+    /* 3. Accent Bloom + Back-Swipe Dark Mode */
+    controller.diacritic_base_letter = 'A';
+    controller.interaction_state = KEYBOARD_STATE_BACK_SWIPE;
+    controller.back_swipe_progress = 0.6f;
+    render_draw_keyboard_frame(&surface, &controller, APPEARANCE_MODE_DARK);
+    assert_full_canvas_and_content_present(pixels, stride_pixels, dark->canvas);
+
+    free(pixels);
+}
+
 void run_render_tests(void) {
     printf("Suite: render\n");
     RUN_TEST(test_coordinate_mapping_and_circles);
@@ -1086,4 +1127,5 @@ void run_render_tests(void) {
     RUN_TEST(test_span_optimized_rect_and_circle_parity);
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_qol_visual_invariants);
+    RUN_TEST(test_keyboard_screens_dark_and_light);
 }
