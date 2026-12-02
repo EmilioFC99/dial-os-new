@@ -59,7 +59,8 @@ enum now_playing_open_origin {
 enum now_playing_action_kind {
     NP_ACTION_NONE = 0,
     NP_ACTION_EXIT = 1,
-    NP_ACTION_BROWSE_LIBRARY = 2
+    NP_ACTION_BROWSE_LIBRARY = 2,
+    NP_ACTION_CREATE_PLAYLIST_FOR_TRACK = 3
 };
 
 enum now_playing_pointer_mode {
@@ -228,6 +229,7 @@ void now_playing_controller_show_volume_hud(struct now_playing_controller *contr
 void now_playing_controller_trigger_play_pulse(struct now_playing_controller *controller,
                                                bool is_playing);
 void now_playing_controller_show_toast(struct now_playing_controller *controller, const char *text);
+void now_playing_controller_refresh_playlist_picker(struct now_playing_controller *controller);
 const struct library_db_row *now_playing_controller_get_queue_row(
     const struct now_playing_controller *controller, uint32_t slot);
 

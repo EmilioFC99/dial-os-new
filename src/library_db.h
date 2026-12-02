@@ -53,7 +53,7 @@ const char *library_sort_mode_toast_label(enum library_sort_mode mode);
 
 #define LIBRARY_DB_FILE_NAME "library.db"
 #define LIBRARY_DB_CORRUPT_FILE_NAME ".library.db.corrupt"
-#define LIBRARY_DB_SCHEMA_VERSION 1
+#define LIBRARY_DB_SCHEMA_VERSION 2
 #define LIBRARY_DB_PAGE_CACHE_KIBIBYTES 1500
 #define LIBRARY_DB_BUSY_TIMEOUT_MS 3000
 #define LIBRARY_DB_ROW_TEXT_BYTES 96u
@@ -92,7 +92,8 @@ enum library_db_favorite_kind {
 
 enum library_db_sort_scope {
     LIBRARY_DB_SORT_SCOPE_ALBUMS = 0,
-    LIBRARY_DB_SORT_SCOPE_ARTISTS = 1
+    LIBRARY_DB_SORT_SCOPE_ARTISTS = 1,
+    LIBRARY_DB_SORT_SCOPE_PLAYLISTS = 2
 };
 
 enum playback_repeat_mode {
@@ -272,6 +273,25 @@ bool library_db_upsert_m3u_playlist(struct library_db *database, const char *nam
                                     const char *source_m3u_path, const char *const *track_paths,
                                     uint32_t track_count);
 bool library_db_delete_playlist(struct library_db *database, int64_t playlist_id);
+bool library_db_playlist_name_exists(struct library_db *database, const char *name,
+                                     int64_t exclude_playlist_id);
+bool library_db_create_playlist(struct library_db *database, const char *name,
+                                int64_t added_at_seconds, int64_t *playlist_id_out);
+bool library_db_rename_playlist(struct library_db *database, int64_t playlist_id,
+                                const char *new_name);
+bool library_db_get_playlist_name(struct library_db *database, int64_t playlist_id, char *name_out,
+                                  size_t capacity);
+enum library_sort_mode library_db_get_playlist_sort_mode(struct library_db *database,
+                                                          int64_t playlist_id);
+bool library_db_set_playlist_sort_mode(struct library_db *database, int64_t playlist_id,
+                                       enum library_sort_mode sort_mode);
+bool library_db_playlist_contains_track(struct library_db *database, int64_t playlist_id,
+                                        int64_t track_id);
+uint32_t library_db_fetch_playlist_track_ids(struct library_db *database, int64_t playlist_id,
+                                             int64_t *track_ids_out, uint32_t capacity);
+bool library_db_apply_playlist_tracks_diff(struct library_db *database, int64_t playlist_id,
+                                           const int64_t *add_track_ids, uint32_t add_count,
+                                           const int64_t *remove_track_ids, uint32_t remove_count);
 bool library_db_put_m3u_file(struct library_db *database, const char *path,
                              uint64_t file_size_bytes, int64_t mtime_seconds);
 bool library_db_remove_m3u_file(struct library_db *database, const char *path);

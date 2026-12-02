@@ -85,7 +85,8 @@ enum library_view_kind {
     LIB_VIEW_GENRES = 3,
     LIB_VIEW_PLAYLISTS = 4,
     LIB_VIEW_TRACKS = 5,
-    LIB_VIEW_EMPTY = 6
+    LIB_VIEW_EMPTY = 6,
+    LIB_VIEW_EDIT_SONGS = 7
 };
 
 enum library_track_source_type {
@@ -123,7 +124,9 @@ enum library_pointer_mode {
     LIB_PTR_PLAYLIST_HOLD = 7,
     LIB_PTR_SORT_WHEEL = 8,
     LIB_PTR_CRATE_SWIPE_UP = 9,
-    LIB_PTR_ALBUM_TRACKS_HEADER = 10
+    LIB_PTR_ALBUM_TRACKS_HEADER = 10,
+    LIB_PTR_EDIT_SAVE_HOLD = 11,
+    LIB_PTR_PLAYLIST_PICKER = 12
 };
 
 enum library_bloom_direction {
@@ -145,7 +148,10 @@ enum library_action_kind {
     LIBRARY_ACTION_TOGGLE_PLAY_PAUSE = 2,
     LIBRARY_ACTION_STATE_DIRTY = 3,
     LIBRARY_ACTION_EXIT_TO_HOME = 4,
-    LIBRARY_ACTION_OPEN_NOW_PLAYING = 5
+    LIBRARY_ACTION_OPEN_NOW_PLAYING = 5,
+    LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_PLAYLIST = 6,
+    LIBRARY_ACTION_OPEN_KEYBOARD_RENAME_PLAYLIST = 7,
+    LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_FOR_TRACK = 8
 };
 
 struct library_hub_tile_rect {
@@ -217,6 +223,9 @@ struct library_controller_action {
     uint64_t play_first_album_uid;
     bool favorite_mutated;
     bool state_dirty;
+    int64_t keyboard_target_id;
+    char keyboard_initial_text[LIBRARY_DB_ROW_TEXT_BYTES];
+    int64_t mutated_playlist_id;
 };
 
 struct library_controller {
@@ -225,6 +234,8 @@ struct library_controller {
     struct library_db_counts counts;
     enum library_sort_mode album_sort_mode;
     enum library_sort_mode artist_sort_mode;
+    enum library_sort_mode playlists_sort_mode;
+    enum library_sort_mode playlist_detail_sort_mode;
 
     struct library_view_frame view_stack[LIBRARY_VIEW_STACK_CAPACITY];
     uint32_t stack_depth;
@@ -327,17 +338,48 @@ struct library_controller {
     enum library_quick_action_kind quick_action_kind;
     struct library_db_row quick_action_row;
     bool quick_action_pressed;
+    int32_t quick_action_pressed_button; /* -1 none, 0 favorite, 1 mix+ */
     float quick_action_auto_close_timer;
 
-    /* Playlist Action Sheet & Hold-to-Delete */
+    /* Playlist Action Sheet (2x2 Medallions + Hold-to-Delete) */
     bool playlist_sheet_open;
     float playlist_sheet_progress;
     int64_t playlist_sheet_id;
     char playlist_sheet_name[LIBRARY_DB_ROW_TEXT_BYTES];
-    int32_t playlist_sheet_pressed_button; /* -1 none, 0 play, 1 shuffle, 2 delete */
+    uint32_t playlist_sheet_track_count;
+    int32_t playlist_sheet_pressed_button; /* -1 none, 0 play, 1 shuffle, 2 edit, 3 rename, 4 delete */
     float delete_hold_progress;
     float delete_completed_flash;
     int64_t pending_deleted_playlist_id;
+    int64_t pending_mutated_playlist_id;
+
+    /* Unified Edit Songs state */
+    int64_t edit_playlist_id;
+    char edit_playlist_name[LIBRARY_DB_ROW_TEXT_BYTES];
+    bool edit_tab_in_mix;
+    float edit_tab_blend;
+    enum library_sort_mode edit_sort_mode;
+    int64_t *edit_base_ids;
+    uint32_t edit_base_count;
+    uint32_t edit_base_capacity;
+    int64_t *edit_staged_ids;
+    uint32_t edit_staged_count;
+    uint32_t edit_staged_capacity;
+    struct library_db_row *edit_in_mix_rows;
+    uint32_t edit_in_mix_count;
+    bool edit_save_confirm_open;
+    float edit_save_confirm_progress;
+    float edit_save_hold_progress;
+
+    /* Library Full-Circle ADD TO PLAYLIST Picker */
+    bool playlist_picker_open;
+    float playlist_picker_progress;
+    int64_t playlist_picker_track_id;
+    char playlist_picker_track_title[LIBRARY_DB_ROW_TEXT_BYTES];
+    struct library_db_playlist_membership playlist_picker_items[32];
+    uint32_t playlist_picker_count;
+    float playlist_picker_scroll;
+    int32_t playlist_picker_pressed_row;
 };
 
 /* Pure geometry helpers */
@@ -372,8 +414,19 @@ void library_controller_refresh_catalog_views(struct library_controller *control
 void library_controller_set_active_playback(struct library_controller *controller,
                                             const char *track_path, bool is_playing);
 int64_t library_controller_take_deleted_playlist_id(struct library_controller *controller);
+int64_t library_controller_take_mutated_playlist_id(struct library_controller *controller);
 void library_controller_focus_album_if_crate(struct library_controller *controller,
                                              int64_t album_id);
+void library_controller_refresh_playlist_picker(struct library_controller *controller);
+void library_controller_show_toast(struct library_controller *controller, const char *text);
+
+bool library_edit_is_in_base(const struct library_controller *controller, int64_t track_id);
+bool library_edit_is_in_staged(const struct library_controller *controller, int64_t track_id);
+void library_edit_compute_diff(const struct library_controller *controller, uint32_t *added_out,
+                               uint32_t *removed_out);
+bool library_hit_test_bottom_arc_left(int32_t touch_x, int32_t touch_y);
+bool library_hit_test_bottom_arc_right(int32_t touch_x, int32_t touch_y);
+int32_t library_hit_test_top_arc_tab(int32_t touch_x, int32_t touch_y);
 
 const struct library_db_row *library_controller_get_row(const struct library_controller *controller,
                                                         uint32_t item_index);

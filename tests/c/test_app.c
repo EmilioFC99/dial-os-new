@@ -1394,6 +1394,66 @@ static void test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc(void) {
     app_destroy(&runtime);
 }
 
+static void test_playlist_keyboard_end_to_end(void) {
+    struct fake_platform_context fake;
+    struct platform_operations platform;
+    struct app_runtime runtime;
+    init_fake_platform(&fake, &platform);
+    app_initialize(&runtime, &platform);
+    runtime.state = UI_STATE_HOME;
+
+    char db_dir[128];
+    snprintf(db_dir, sizeof(db_dir), "/tmp/dialos_app_pl_%d", (int)getpid());
+    mkdir(db_dir, 0755);
+    TEST_ASSERT_TRUE(library_db_open(&runtime.library_db, db_dir));
+    runtime.library_db_open_ok = true;
+    int64_t t1 = 0;
+    struct library_db_track_input trk = {
+        .path = "/m/1.flac", .audio_fingerprint = 11u, .file_size_bytes = 100u,
+        .mtime_seconds = 100, .format_kind = LIBRARY_FORMAT_FLAC, .title = "Song 1",
+        .artist = "Art", .album_artist = "Art", .album = "Alb", .genre = "Pop",
+        .track_number = 1u, .duration_seconds = 120u, .added_at_seconds = 100,
+    };
+    TEST_ASSERT_TRUE(library_db_upsert_track(&runtime.library_db, &trk, 0, &t1));
+    TEST_ASSERT_TRUE(library_db_recompute_aggregates(&runtime.library_db, NULL, 0u, NULL));
+    library_controller_refresh_catalog_views(&runtime.library);
+
+    /* Open Library -> Playlists -> tap bottom-right + ADD arc */
+    runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_DOWN, 244, 152, 1000ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_UP, 244, 152, 1040ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_DOWN, 232, 332, 1100ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_UP, 232, 332, 1140ull});
+    TEST_ASSERT_TRUE(runtime.keyboard.active);
+    TEST_ASSERT_EQ_I32(APP_KBD_CREATE_PLAYLIST, runtime.keyboard_purpose);
+
+    /* Type 'A' via 1-stroke (S0 center -> bloom key 0) and confirm */
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_DOWN, 47, 151, 1200ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_MOVE, 142, 151, 1220ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_UP, 142, 151, 1240ull});
+    TEST_ASSERT_EQ_STR("A", runtime.keyboard.text);
+    TEST_ASSERT_TRUE(runtime.keyboard.status.is_valid);
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_DOWN, 180, 188, 1300ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_UP, 180, 188, 1340ull});
+    TEST_ASSERT_FALSE(runtime.keyboard.active);
+    TEST_ASSERT_TRUE(library_db_playlist_name_exists(&runtime.library_db, "A", 0));
+
+    /* Duplicate name is blocked in on_change */
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_DOWN, 232, 332, 1400ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_UP, 232, 332, 1440ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_DOWN, 47, 151, 1500ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_MOVE, 142, 151, 1520ull});
+    app_handle_touch_event(&runtime, &(struct touch_event){TOUCH_EVENT_UP, 142, 151, 1540ull});
+    TEST_ASSERT_FALSE(runtime.keyboard.status.is_valid);
+    TEST_ASSERT_TRUE(runtime.keyboard.status.is_alert);
+    TEST_ASSERT_EQ_STR("NAME ALREADY EXISTS", runtime.keyboard.status.message);
+
+    app_destroy(&runtime);
+    char rm_cmd[160];
+    snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf \"%s\"", db_dir);
+    (void)system(rm_cmd);
+}
+
 void run_app_tests(void) {
     printf("Suite: app\n");
     RUN_TEST(test_crash_formatting_and_count_parsing);
@@ -1414,4 +1474,5 @@ void run_app_tests(void) {
     RUN_TEST(test_now_playing_global_buttons_locked_and_volume_hud);
     RUN_TEST(test_now_playing_persistence_across_reboot_and_resume_seek);
     RUN_TEST(test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc);
+    RUN_TEST(test_playlist_keyboard_end_to_end);
 }

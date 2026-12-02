@@ -186,6 +186,10 @@ void render_draw_dialos_emblem(const struct framebuffer_surface *surface, float 
 void render_draw_hazard_stripe_band(const struct framebuffer_surface *surface, float origin_x,
                                     float origin_y, float band_width, float band_height,
                                     float phase_offset, uint32_t fill_color);
+void render_draw_optical_matrix_ambient(const struct framebuffer_surface *surface,
+                                        float elapsed_seconds, float transition_flash,
+                                        const float quadrant_flashes[4],
+                                        const struct appearance_palette *palette, bool is_dark);
 
 void render_draw_filled_rect_clipped_alpha(const struct framebuffer_surface *surface, float left_x,
                                            float top_y, float width, float height,

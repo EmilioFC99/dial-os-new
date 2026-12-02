@@ -522,6 +522,211 @@ static void draw_segmented_header(const struct framebuffer_surface *surface, con
                         alpha * 0.7f);
 }
 
+static void draw_checkmark_glyph(const struct framebuffer_surface *surface, float center_x,
+                                 float center_y, float scale, float width, uint32_t color,
+                                 float alpha) {
+    render_draw_line_aa(surface, center_x - 4.8f * scale, center_y + 0.2f * scale,
+                        center_x - 1.2f * scale, center_y + 3.8f * scale, width, color, alpha);
+    render_draw_line_aa(surface, center_x - 1.2f * scale, center_y + 3.8f * scale,
+                        center_x + 5.4f * scale, center_y - 3.6f * scale, width, color, alpha);
+}
+
+static void draw_plus_glyph(const struct framebuffer_surface *surface, float center_x, float center_y,
+                            float half_length, float width, uint32_t color, float alpha) {
+    render_draw_line_aa(surface, center_x - half_length, center_y, center_x + half_length, center_y,
+                        width, color, alpha);
+    render_draw_line_aa(surface, center_x, center_y - half_length, center_x, center_y + half_length,
+                        width, color, alpha);
+}
+
+static void draw_minus_glyph(const struct framebuffer_surface *surface, float center_x,
+                             float center_y, float half_length, float width, uint32_t color,
+                             float alpha) {
+    render_draw_line_aa(surface, center_x - half_length, center_y, center_x + half_length, center_y,
+                        width, color, alpha);
+}
+
+static void draw_dashed_segment_aa(const struct framebuffer_surface *surface, float start_x,
+                                   float start_y, float end_x, float end_y, float dash_len,
+                                   float gap_len, float width, uint32_t color, float alpha) {
+    float delta_x = end_x - start_x;
+    float delta_y = end_y - start_y;
+    float total_len = hypotf(delta_x, delta_y);
+    if (total_len <= 0.5f) {
+        return;
+    }
+    float unit_x = delta_x / total_len;
+    float unit_y = delta_y / total_len;
+    float stride = dash_len + gap_len;
+    for (float offset = 0.0f; offset < total_len; offset += stride) {
+        float seg_end = fminf(total_len, offset + dash_len);
+        render_draw_line_aa(surface, start_x + unit_x * offset, start_y + unit_y * offset,
+                            start_x + unit_x * seg_end, start_y + unit_y * seg_end, width, color,
+                            alpha);
+    }
+}
+
+static void draw_dashed_rect_aa(const struct framebuffer_surface *surface, float left_x, float top_y,
+                                float width, float height, float stroke_width, uint32_t color,
+                                float alpha) {
+    float right_x = left_x + width;
+    float bottom_y = top_y + height;
+    draw_dashed_segment_aa(surface, left_x, top_y, right_x, top_y, 7.0f, 5.0f, stroke_width, color,
+                           alpha);
+    draw_dashed_segment_aa(surface, right_x, top_y, right_x, bottom_y, 7.0f, 5.0f, stroke_width,
+                           color, alpha);
+    draw_dashed_segment_aa(surface, right_x, bottom_y, left_x, bottom_y, 7.0f, 5.0f, stroke_width,
+                           color, alpha);
+    draw_dashed_segment_aa(surface, left_x, bottom_y, left_x, top_y, 7.0f, 5.0f, stroke_width,
+                           color, alpha);
+}
+
+static void draw_mix_plus_glyph(const struct framebuffer_surface *surface, float center_x,
+                                float center_y, uint32_t color, float alpha) {
+    render_draw_line_aa(surface, center_x - 10.0f, center_y - 6.0f, center_x + 4.0f,
+                        center_y - 6.0f, 1.8f, color, alpha);
+    render_draw_line_aa(surface, center_x - 10.0f, center_y, center_x + 2.0f, center_y, 1.8f, color,
+                        alpha);
+    render_draw_line_aa(surface, center_x - 10.0f, center_y + 6.0f, center_x - 1.0f,
+                        center_y + 6.0f, 1.8f, color, alpha);
+    draw_plus_glyph(surface, center_x + 7.5f, center_y + 5.0f, 4.5f, 1.8f, color, alpha);
+}
+
+static void draw_edit_songs_top_arc_header(const struct framebuffer_surface *surface,
+                                           const char *playlist_title, float tab_blend,
+                                           float elapsed_seconds,
+                                           const struct appearance_palette *palette, bool is_dark,
+                                           float alpha) {
+    if (alpha <= ALPHA_VISIBILITY_THRESHOLD) {
+        return;
+    }
+    const float track_start = 3.944444f; /* 226 deg */
+    const float track_end = 5.480334f;   /* 314 deg */
+    render_draw_annular_wedge_fast(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 152.0f,
+                                   175.0f, track_start, track_end,
+                                   is_dark ? 0xFF12161Eu : 0xFFFFFFFFu, alpha * 0.90f);
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 152.0f, 1.1f,
+                       track_start, track_end, palette->hairline_strong, alpha * 0.85f);
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 175.0f, 1.1f,
+                       track_start, track_end, palette->hairline_strong, alpha * 0.65f);
+
+    float eased_blend = render_ease_in_out_cubic(render_clamp_f32(tab_blend, 0.0f, 1.0f));
+    float thumb_start = render_lerp_f32(3.961897f, 4.729842f, eased_blend); /* 227..271 deg */
+    float thumb_span = 0.733038f;                                          /* 42 deg */
+    render_draw_annular_wedge_fast(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 153.5f,
+                                   173.5f, thumb_start, thumb_start + thumb_span,
+                                   palette->signal_highlight, alpha);
+
+    float left_angle = 4.328417f;  /* 248 deg */
+    float right_angle = 5.096361f; /* 292 deg */
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "ALL",
+                           (float)SCREEN_CENTER_X + cosf(left_angle) * 163.5f,
+                           (float)SCREEN_CENTER_Y + sinf(left_angle) * 163.5f, TEXT_ALIGN_CENTER,
+                           TEXT_BASELINE_MIDDLE,
+                           tab_blend < 0.5f ? palette->signal_highlight_ink : palette->ink_secondary,
+                           alpha);
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "IN MIX",
+                           (float)SCREEN_CENTER_X + cosf(right_angle) * 163.5f,
+                           (float)SCREEN_CENTER_Y + sinf(right_angle) * 163.5f, TEXT_ALIGN_CENTER,
+                           TEXT_BASELINE_MIDDLE,
+                           tab_blend >= 0.5f ? palette->signal_highlight_ink : palette->ink_secondary,
+                           alpha);
+
+    render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15, playlist_title, (float)SCREEN_CENTER_X,
+                             54.0f, 118.0f, elapsed_seconds, palette->ink_primary, alpha);
+    render_draw_line_aa(surface, 128.0f, 72.0f, 232.0f, 72.0f, 1.0f, palette->hairline_strong,
+                        alpha * 0.7f);
+}
+
+void render_draw_playlist_picker_sheet(
+    const struct framebuffer_surface *surface, const char *track_title,
+    const struct library_db_playlist_membership *items, uint32_t item_count, float scroll_position,
+    int32_t pressed_row, float progress, float elapsed_seconds,
+    enum appearance_mode appearance_mode) {
+    if (surface == NULL || surface->pixels == NULL || progress <= ALPHA_VISIBILITY_THRESHOLD) {
+        return;
+    }
+    const struct appearance_palette *palette = theme_get_palette(appearance_mode);
+    bool is_dark = (appearance_mode == APPEARANCE_MODE_DARK);
+    float ease = render_ease_out_expo(progress);
+
+    render_draw_filled_rect_alpha(surface, 0.0f, 0.0f, (float)SCREEN_WIDTH, (float)SCREEN_HEIGHT,
+                                  palette->canvas, 0.94f * progress);
+    render_draw_optical_matrix_ambient(surface, elapsed_seconds, 0.0f, NULL, palette, is_dark);
+
+    float header_dy = render_lerp_f32(-10.0f, 0.0f, ease);
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "ADD TO PLAYLIST", (float)SCREEN_CENTER_X,
+                           34.0f + header_dy, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                           palette->signal_highlight, progress);
+    render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15,
+                             (track_title != NULL && track_title[0] != '\0') ? track_title : "Track",
+                             (float)SCREEN_CENTER_X, 54.0f + header_dy, 196.0f, elapsed_seconds,
+                             palette->ink_primary, progress);
+    render_draw_line_aa(surface, 88.0f, 74.0f + header_dy, 272.0f, 74.0f + header_dy, 1.0f,
+                        palette->hairline_strong, progress * 0.7f);
+
+    struct clip_rect list_clip = {0, 76, (int32_t)SCREEN_COORDINATE_MAX,
+                                  (int32_t)SCREEN_COORDINATE_MAX};
+    uint32_t total_rows = item_count + 1u;
+    for (uint32_t row_index = 0u; row_index < total_rows; row_index++) {
+        struct library_curved_row_layout layout;
+        library_compute_curved_row_layout(row_index, scroll_position, &layout);
+        float row_alpha = layout.alpha * progress;
+        if (row_alpha <= ALPHA_VISIBILITY_THRESHOLD) {
+            continue;
+        }
+        float left = (float)SCREEN_CENTER_X - layout.row_half_width;
+        float right = (float)SCREEN_CENTER_X + layout.row_half_width;
+        bool is_pressed = (pressed_row == (int32_t)row_index);
+
+        if (row_index < item_count && items != NULL) {
+            const struct library_db_playlist_membership *item = &items[row_index];
+            if (is_pressed) {
+                render_draw_chamfer_plate_filled_clipped_aa(
+                    surface, left, layout.row_y - layout.row_height * 0.5f,
+                    layout.row_half_width * 2.0f, layout.row_height, 8.0f, &list_clip,
+                    palette->signal_highlight, row_alpha * (is_dark ? 0.16f : 0.20f));
+                render_draw_rect_corner_brackets_clipped(
+                    surface, left, layout.row_y - layout.row_height * 0.5f,
+                    layout.row_half_width * 2.0f, layout.row_height, 10.0f, 2.0f, &list_clip,
+                    palette->signal_highlight, row_alpha);
+            } else {
+                render_draw_line_fast(surface, left + 12.0f, layout.row_y + layout.row_height * 0.5f,
+                                      right - 12.0f, layout.row_y + layout.row_height * 0.5f,
+                                      palette->hairline, row_alpha);
+            }
+
+            float max_name_w = fmaxf(40.0f, (right - 34.0f) - (left + 14.0f));
+            render_draw_marquee_text_rect_clipped(
+                surface, FONT_STYLE_DISPLAY_15, item->name, left + 14.0f + max_name_w * 0.5f,
+                layout.row_y + 0.5f, max_name_w, elapsed_seconds, &list_clip,
+                item->contains_track ? palette->signal_highlight : palette->ink_primary, row_alpha);
+
+            if (item->contains_track) {
+                draw_checkmark_glyph(surface, right - 18.0f, layout.row_y, 1.0f, 1.8f,
+                                     palette->signal_highlight, row_alpha);
+            } else {
+                draw_plus_glyph(surface, right - 18.0f, layout.row_y, 5.0f, 1.5f,
+                                palette->ink_secondary, row_alpha * 0.58f);
+            }
+        } else {
+            float box_left = left + 8.0f;
+            float box_w = layout.row_half_width * 2.0f - 16.0f;
+            float box_top = layout.row_y - 22.0f;
+            if (is_pressed) {
+                render_draw_filled_rect_clipped_alpha(surface, box_left, box_top, box_w, 44.0f,
+                                                      &list_clip, palette->signal_highlight,
+                                                      row_alpha * 0.16f);
+            }
+            draw_dashed_rect_aa(surface, box_left, box_top, box_w, 44.0f, 1.2f,
+                                is_pressed ? palette->signal_highlight : palette->hairline_strong,
+                                row_alpha);
+            draw_plus_glyph(surface, (float)SCREEN_CENTER_X, layout.row_y, 8.0f, 2.0f,
+                            palette->signal_highlight, row_alpha);
+        }
+    }
+}
+
 static void draw_right_scroll_arc(const struct framebuffer_surface *surface, float scroll_pos,
                                   uint32_t max_scroll, uint32_t total_rows,
                                   const struct appearance_palette *palette, float alpha) {
@@ -698,7 +903,43 @@ static void draw_curved_list_body(const struct framebuffer_surface *surface,
             /* Fast fling outran Core 1 prefetch by a frame: draw calm placeholder row. */
             continue;
         }
-        if (view->kind == LIB_VIEW_TRACKS) {
+        if (view->kind == LIB_VIEW_EDIT_SONGS) {
+            bool in_base = library_edit_is_in_base(controller, row_data->id);
+            bool in_staged = library_edit_is_in_staged(controller, row_data->id);
+            if (!in_base && in_staged) {
+                render_draw_filled_rect_clipped_alpha(surface, left + 4.0f, row_y - 16.0f, 2.5f,
+                                                      32.0f, &list_clip, palette->signal_highlight,
+                                                      alpha);
+            } else if (in_base && !in_staged) {
+                render_draw_filled_rect_clipped_alpha(surface, left + 4.0f, row_y - 16.0f, 2.5f,
+                                                      32.0f, &list_clip, palette->signal_alert,
+                                                      alpha);
+            }
+            float text_origin_x = left + 14.0f;
+            float max_text_w = fmaxf(40.0f, (right_pad - 24.0f) - text_origin_x);
+            render_draw_marquee_text_rect_clipped(
+                surface, layout.is_preview ? FONT_STYLE_DISPLAY_13 : FONT_STYLE_DISPLAY_15,
+                row_data->title, text_origin_x + max_text_w * 0.5f, row_y - 8.0f, max_text_w,
+                controller->elapsed_seconds, &list_clip,
+                in_staged ? palette->ink_primary : palette->ink_secondary, alpha);
+            render_draw_marquee_text_rect_clipped(
+                surface, FONT_STYLE_MONO_9, row_data->subtitle, text_origin_x + max_text_w * 0.5f,
+                row_y + 9.0f, max_text_w, controller->elapsed_seconds, &list_clip,
+                palette->ink_secondary, alpha);
+            if (in_base && in_staged) {
+                draw_checkmark_glyph(surface, right_pad - 10.0f, row_y, 1.0f, 1.8f,
+                                     palette->signal_highlight, alpha);
+            } else if (!in_base && in_staged) {
+                draw_plus_glyph(surface, right_pad - 10.0f, row_y, 5.5f, 1.8f,
+                                palette->signal_highlight, alpha);
+            } else if (in_base && !in_staged) {
+                draw_minus_glyph(surface, right_pad - 10.0f, row_y, 5.5f, 1.8f,
+                                 palette->signal_alert, alpha);
+            } else {
+                draw_plus_glyph(surface, right_pad - 10.0f, row_y, 5.0f, 1.4f,
+                                palette->ink_secondary, alpha * 0.45f);
+            }
+        } else if (view->kind == LIB_VIEW_TRACKS) {
             bool is_active =
                 controller->has_active_track && controller->active_track_id == row_data->id;
             float text_origin_x = left + 40.0f;
@@ -838,6 +1079,58 @@ static void draw_sort_button_glyph(const struct framebuffer_surface *surface, fl
         render_draw_text_alpha(surface, FONT_STYLE_MONO_8, tag, center_x + 5.0f, center_y + 3.0f,
                                TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, col, alpha);
     }
+}
+
+static void draw_bottom_curved_arc_dock(const struct framebuffer_surface *surface,
+                                        enum library_sort_mode sort_mode,
+                                        const char *right_label, bool right_highlighted,
+                                        bool right_enabled,
+                                        const struct appearance_palette *palette, bool is_dark,
+                                        float alpha) {
+    if (alpha <= ALPHA_VISIBILITY_THRESHOLD) {
+        return;
+    }
+    const float left_start = 1.623156f; /* 93 deg */
+    const float left_end = 2.286381f;   /* 131 deg */
+    const float right_start = 0.855211f;/* 49 deg */
+    const float right_end = 1.518436f;  /* 87 deg */
+    bool sort_tinted = (sort_mode != LIBRARY_SORT_ALPHABETICAL);
+    uint32_t base_fill = is_dark ? 0xFF12161Eu : 0xFFFFFFFFu;
+
+    render_draw_annular_wedge_fast(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 152.0f,
+                                   175.0f, left_start, left_end, base_fill, alpha * 0.90f);
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 152.0f, 1.2f,
+                       left_start, left_end,
+                       sort_tinted ? palette->signal_highlight : palette->hairline_strong, alpha);
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 175.0f, 1.2f,
+                       left_start, left_end,
+                       sort_tinted ? palette->signal_highlight : palette->hairline_strong,
+                       alpha * 0.75f);
+    float left_mid = 1.954769f; /* 112 deg */
+    draw_sort_button_glyph(surface, (float)SCREEN_CENTER_X + cosf(left_mid) * 163.5f,
+                           (float)SCREEN_CENTER_Y + sinf(left_mid) * 163.5f, sort_mode, sort_tinted,
+                           palette, alpha);
+
+    render_draw_annular_wedge_fast(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 152.0f,
+                                   175.0f, right_start, right_end,
+                                   right_highlighted ? palette->signal_highlight : base_fill,
+                                   alpha * (right_highlighted ? 0.96f : 0.90f));
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 152.0f, 1.2f,
+                       right_start, right_end,
+                       right_highlighted ? palette->signal_highlight : palette->hairline_strong,
+                       alpha * (right_enabled ? 1.0f : 0.5f));
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 175.0f, 1.2f,
+                       right_start, right_end,
+                       right_highlighted ? palette->signal_highlight : palette->hairline_strong,
+                       alpha * (right_enabled ? 0.75f : 0.4f));
+    float right_mid = 1.186824f; /* 68 deg */
+    uint32_t right_ink = right_highlighted
+                             ? palette->signal_highlight_ink
+                             : (right_enabled ? palette->ink_primary : palette->ink_secondary);
+    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, right_label,
+                           (float)SCREEN_CENTER_X + cosf(right_mid) * 163.5f,
+                           (float)SCREEN_CENTER_Y + sinf(right_mid) * 163.5f, TEXT_ALIGN_CENTER,
+                           TEXT_BASELINE_MIDDLE, right_ink, alpha * (right_enabled ? 1.0f : 0.45f));
 }
 
 static void draw_floating_circle_button(const struct framebuffer_surface *surface, float center_x,
@@ -1079,7 +1372,9 @@ static void draw_overlays(const struct framebuffer_surface *surface,
                                        is_dark ? 0xFF12161Eu : 0xFFF6F7F9u, progress * 0.90f);
 
         const struct library_view_frame *current_view = library_controller_current_view(controller);
-        bool exclude_liked_first = (current_view != NULL && current_view->is_favorites_detail);
+        bool exclude_liked_first =
+            (current_view != NULL &&
+             (current_view->is_favorites_detail || current_view->kind == LIB_VIEW_PLAYLISTS));
         struct library_sort_wheel_slot slots[LIBRARY_SORT_MODE_COUNT];
         uint32_t slot_count = library_compute_sort_wheel_slots_for_view(
             controller->sort_wheel_anchor_x, controller->sort_wheel_anchor_y, exclude_liked_first,
@@ -1315,87 +1610,172 @@ static void draw_overlays(const struct framebuffer_surface *surface,
                             132.0f + header_offset_y, 1.0f, 0xFFF5FAFFu, progress * 0.16f);
 
         float medallion_offset_y = render_lerp_f32(14.0f, 0.0f, ease);
-        float medallion_radius = LIBRARY_QUICK_ACTION_BTN_RADIUS_PX *
-                                 (controller->quick_action_pressed ? 0.93f : 1.0f);
-        render_draw_filled_circle_aa(
-            surface, (float)SCREEN_CENTER_X, LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y,
-            medallion_radius, is_favorite ? palette->signal_highlight : 0xFF161A22u,
-            progress * 0.92f);
-        render_draw_arc_aa(surface, (float)SCREEN_CENTER_X,
-                           LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y, medallion_radius,
-                           (is_favorite || controller->quick_action_pressed) ? 2.0f : 1.5f, 0.0f,
-                           FULL_CIRCLE_RADIANS,
-                           (is_favorite || controller->quick_action_pressed)
-                               ? palette->signal_highlight
-                               : 0xFFF5FAFFu,
-                           progress * ((is_favorite || controller->quick_action_pressed) ? 1.0f
-                                                                                         : 0.34f));
-        if (is_favorite) {
-            render_draw_heart_filled_aa(surface, (float)SCREEN_CENTER_X,
-                                        LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y, 14.0f,
-                                        palette->signal_highlight_ink, progress);
+        if (controller->quick_action_kind == LIB_QA_TRACK) {
+            bool fav_pressed =
+                controller->quick_action_pressed && controller->quick_action_pressed_button == 0;
+            bool mix_pressed =
+                controller->quick_action_pressed && controller->quick_action_pressed_button == 1;
+            float fav_r = LIBRARY_QUICK_ACTION_BTN_RADIUS_PX * (fav_pressed ? 0.93f : 1.0f);
+            float mix_r = LIBRARY_QUICK_ACTION_BTN_RADIUS_PX * (mix_pressed ? 0.93f : 1.0f);
+            float left_x = 128.0f;
+            float right_x = 232.0f;
+            float btn_y = LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y;
+
+            render_draw_filled_circle_aa(surface, left_x, btn_y, fav_r,
+                                         is_favorite ? palette->signal_highlight : 0xFF161A22u,
+                                         progress * 0.92f);
+            render_draw_arc_aa(surface, left_x, btn_y, fav_r,
+                               (is_favorite || fav_pressed) ? 2.0f : 1.5f, 0.0f,
+                               FULL_CIRCLE_RADIANS,
+                               (is_favorite || fav_pressed) ? palette->signal_highlight : 0xFFF5FAFFu,
+                               progress * ((is_favorite || fav_pressed) ? 1.0f : 0.34f));
+            if (is_favorite) {
+                render_draw_heart_filled_aa(surface, left_x, btn_y, 13.0f,
+                                            palette->signal_highlight_ink, progress);
+            } else {
+                render_draw_heart_stroked_aa(surface, left_x, btn_y, 13.0f, 1.8f, 0xFFF5F6F8u,
+                                             progress);
+            }
+            render_draw_text_alpha(surface, FONT_STYLE_MONO_8,
+                                   is_favorite ? action_label_active : action_label_idle, left_x,
+                                   244.0f + medallion_offset_y, TEXT_ALIGN_CENTER,
+                                   TEXT_BASELINE_MIDDLE,
+                                   is_favorite ? palette->signal_highlight : 0xFFF5F6F8u, progress);
+
+            render_draw_filled_circle_aa(surface, right_x, btn_y, mix_r,
+                                         mix_pressed ? palette->signal_highlight : 0xFF161A22u,
+                                         progress * 0.92f);
+            render_draw_arc_aa(surface, right_x, btn_y, mix_r, mix_pressed ? 2.0f : 1.5f, 0.0f,
+                               FULL_CIRCLE_RADIANS,
+                               mix_pressed ? palette->signal_highlight : 0xFFF5FAFFu,
+                               progress * (mix_pressed ? 1.0f : 0.34f));
+            draw_mix_plus_glyph(surface, right_x, btn_y,
+                                mix_pressed ? palette->signal_highlight_ink : 0xFFF5F6F8u,
+                                progress);
+            render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "MIX+", right_x,
+                                   244.0f + medallion_offset_y, TEXT_ALIGN_CENTER,
+                                   TEXT_BASELINE_MIDDLE,
+                                   mix_pressed ? palette->signal_highlight : 0xFFF5F6F8u, progress);
         } else {
-            render_draw_heart_stroked_aa(surface, (float)SCREEN_CENTER_X,
-                                         LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y, 14.0f,
-                                         1.8f, 0xFFF5F6F8u, progress);
+            float medallion_radius = LIBRARY_QUICK_ACTION_BTN_RADIUS_PX *
+                                     (controller->quick_action_pressed ? 0.93f : 1.0f);
+            render_draw_filled_circle_aa(
+                surface, (float)SCREEN_CENTER_X, LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y,
+                medallion_radius, is_favorite ? palette->signal_highlight : 0xFF161A22u,
+                progress * 0.92f);
+            render_draw_arc_aa(
+                surface, (float)SCREEN_CENTER_X, LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y,
+                medallion_radius, (is_favorite || controller->quick_action_pressed) ? 2.0f : 1.5f,
+                0.0f, FULL_CIRCLE_RADIANS,
+                (is_favorite || controller->quick_action_pressed) ? palette->signal_highlight
+                                                                  : 0xFFF5FAFFu,
+                progress * ((is_favorite || controller->quick_action_pressed) ? 1.0f : 0.34f));
+            if (is_favorite) {
+                render_draw_heart_filled_aa(surface, (float)SCREEN_CENTER_X,
+                                            LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y, 14.0f,
+                                            palette->signal_highlight_ink, progress);
+            } else {
+                render_draw_heart_stroked_aa(surface, (float)SCREEN_CENTER_X,
+                                             LIBRARY_QUICK_ACTION_BTN_Y + medallion_offset_y, 14.0f,
+                                             1.8f, 0xFFF5F6F8u, progress);
+            }
+            render_draw_text_alpha(surface, FONT_STYLE_MONO_9,
+                                   is_favorite ? action_label_active : action_label_idle,
+                                   (float)SCREEN_CENTER_X, 246.0f + medallion_offset_y,
+                                   TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                                   is_favorite ? palette->signal_highlight : 0xFFF5F6F8u, progress);
         }
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9,
-                               is_favorite ? action_label_active : action_label_idle,
-                               (float)SCREEN_CENTER_X, 246.0f + medallion_offset_y,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
-                               is_favorite ? palette->signal_highlight : 0xFFF5F6F8u, progress);
         render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "TAP OUTSIDE TO CLOSE",
                                (float)SCREEN_CENTER_X, 316.0f, TEXT_ALIGN_CENTER,
                                TEXT_BASELINE_MIDDLE, 0xFFF5F6F8u, progress * 0.48f);
     }
 
-    /* 5. Playlist Action Sheet + 360-deg Delete Countdown */
+    /* 5. Playlist Action Sheet (2x2 Medallions) + 360-deg Delete Countdown */
     if (controller->playlist_sheet_progress > 0.01f) {
         float p = controller->playlist_sheet_progress;
         float ease = render_ease_out_expo(p);
         render_draw_filled_rect_alpha(surface, 0.0f, 0.0f, (float)SCREEN_WIDTH,
-                                      (float)SCREEN_HEIGHT, palette->canvas, p * 0.80f);
-        float card_y = render_lerp_f32(112.0f, 86.0f, ease);
-        render_draw_filled_rect_alpha(surface, 68.0f, card_y, 224.0f, 194.0f, palette->surface,
-                                      p * 0.96f);
-        render_draw_stroked_rect_alpha(surface, 68.0f, card_y, 224.0f, 194.0f, 1.25f,
-                                       palette->hairline_strong, p);
+                                      (float)SCREEN_HEIGHT, palette->canvas, p * 0.92f);
+        render_draw_optical_matrix_ambient(surface, controller->elapsed_seconds, 0.0f, NULL,
+                                           palette, is_dark);
 
-        const char *pl_name = controller->playlist_sheet_name;
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9, "PLAYLIST ACTIONS",
-                               (float)SCREEN_CENTER_X, card_y + 18.0f, TEXT_ALIGN_CENTER,
+        float header_dy = render_lerp_f32(-10.0f, 0.0f, ease);
+        render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "PLAYLIST ACTIONS",
+                               (float)SCREEN_CENTER_X, 50.0f + header_dy, TEXT_ALIGN_CENTER,
                                TEXT_BASELINE_MIDDLE, palette->signal_highlight, p);
-        render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15, pl_name, (float)SCREEN_CENTER_X,
-                                 card_y + 40.0f, 196.0f, controller->elapsed_seconds,
-                                 palette->ink_primary, p);
+        render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15, controller->playlist_sheet_name,
+                                 (float)SCREEN_CENTER_X, 70.0f + header_dy, 196.0f,
+                                 controller->elapsed_seconds, palette->ink_primary, p);
 
-        render_draw_filled_rect_alpha(surface, 82.0f, card_y + 62.0f, 196.0f, 34.0f,
-                                      palette->signal_highlight, p);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_10, "PLAY MIX", (float)SCREEN_CENTER_X,
-                               card_y + 79.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
-                               palette->signal_highlight_ink, p);
+        static const float MED_X[4] = {128.0f, 232.0f, 128.0f, 232.0f};
+        static const float MED_Y[4] = {146.0f, 146.0f, 216.0f, 216.0f};
+        static const char *MED_LABELS[4] = {"PLAY", "SHUFFLE", "EDIT", "RENAME"};
+        bool has_tracks = (controller->playlist_sheet_track_count > 0u);
+        float med_dy = render_lerp_f32(10.0f, 0.0f, ease);
 
-        render_draw_filled_rect_alpha(surface, 82.0f, card_y + 104.0f, 196.0f, 34.0f,
-                                      palette->surface, p);
-        render_draw_stroked_rect_alpha(surface, 82.0f, card_y + 104.0f, 196.0f, 34.0f, 1.1f,
-                                       palette->hairline_strong, p);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_10, "SHUFFLE MIX", (float)SCREEN_CENTER_X,
-                               card_y + 121.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
-                               palette->ink_primary, p);
+        for (uint32_t btn_idx = 0u; btn_idx < 4u; btn_idx++) {
+            bool enabled = (btn_idx >= 2u || has_tracks);
+            bool pressed = (controller->playlist_sheet_pressed_button == (int32_t)btn_idx);
+            bool primary = (btn_idx == 0u && enabled);
+            float cx = MED_X[btn_idx];
+            float cy = MED_Y[btn_idx] + med_dy;
+            float r = 24.0f * (pressed ? 0.93f : 1.0f);
+            float item_alpha = p * (enabled ? 1.0f : 0.36f);
+
+            render_draw_filled_circle_aa(
+                surface, cx, cy, r,
+                (primary || pressed) ? palette->signal_highlight : palette->surface,
+                item_alpha * 0.94f);
+            render_draw_arc_aa(surface, cx, cy, r, (primary || pressed) ? 1.8f : 1.2f, 0.0f,
+                               FULL_CIRCLE_RADIANS,
+                               (primary || pressed) ? palette->signal_highlight
+                                                    : palette->hairline_strong,
+                               item_alpha);
+
+            uint32_t glyph_col =
+                (primary || pressed) ? palette->signal_highlight_ink : palette->ink_primary;
+            if (btn_idx == 0u) {
+                struct point_2d tri[3] = {{cx - 5.0f, cy - 7.0f},
+                                          {cx + 8.0f, cy},
+                                          {cx - 5.0f, cy + 7.0f}};
+                render_draw_filled_convex_polygon_fast(surface, tri, 3u, glyph_col, item_alpha);
+            } else if (btn_idx == 1u) {
+                render_draw_line_aa(surface, cx - 8.0f, cy - 5.0f, cx + 8.0f, cy + 5.0f, 1.6f,
+                                    glyph_col, item_alpha);
+                render_draw_line_aa(surface, cx - 8.0f, cy + 5.0f, cx + 8.0f, cy - 5.0f, 1.6f,
+                                    glyph_col, item_alpha);
+            } else if (btn_idx == 2u) {
+                render_draw_line_aa(surface, cx - 7.0f, cy + 7.0f, cx + 6.0f, cy - 6.0f, 2.0f,
+                                    glyph_col, item_alpha);
+                render_draw_line_aa(surface, cx - 7.0f, cy + 7.0f, cx - 3.0f, cy + 7.0f, 1.5f,
+                                    glyph_col, item_alpha);
+            } else {
+                render_draw_stroked_rect_alpha(surface, cx - 8.0f, cy - 6.0f, 16.0f, 12.0f, 1.3f,
+                                               glyph_col, item_alpha);
+                render_draw_line_aa(surface, cx - 4.0f, cy, cx + 4.0f, cy, 1.4f, glyph_col,
+                                    item_alpha);
+            }
+
+            render_draw_text_alpha(surface, FONT_STYLE_MONO_8, MED_LABELS[btn_idx], cx,
+                                   cy + 33.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                                   primary ? palette->signal_highlight : palette->ink_secondary,
+                                   item_alpha);
+        }
 
         float hold = controller->delete_hold_progress;
-        render_draw_filled_rect_alpha(surface, 82.0f, card_y + 146.0f, 196.0f, 34.0f,
-                                      palette->signal_alert, p * (is_dark ? 0.22f : 0.16f));
+        render_draw_chamfer_plate_filled_aa(surface, 96.0f, 266.0f, 168.0f, 32.0f, 7.0f,
+                                            palette->signal_alert, p * (is_dark ? 0.22f : 0.16f));
         if (hold > 0.01f) {
-            render_draw_filled_rect_alpha(surface, 82.0f, card_y + 146.0f, 196.0f * hold, 34.0f,
-                                          palette->signal_alert, p);
+            struct clip_rect hold_clip = {96, 266, 96 + (int32_t)lroundf(168.0f * hold), 298};
+            render_draw_chamfer_plate_filled_clipped_aa(surface, 96.0f, 266.0f, 168.0f, 32.0f, 7.0f,
+                                                        &hold_clip, palette->signal_alert, p);
             render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 168.0f,
                                4.0f, TOP_ANGLE_RADIANS,
                                TOP_ANGLE_RADIANS + hold * FULL_CIRCLE_RADIANS,
                                palette->signal_alert, p);
         }
-        render_draw_stroked_rect_alpha(surface, 82.0f, card_y + 146.0f, 196.0f, 34.0f, 1.3f,
-                                       palette->signal_alert, p);
+        render_draw_chamfer_plate_stroked_aa(surface, 96.0f, 266.0f, 168.0f, 32.0f, 7.0f, 1.3f,
+                                             palette->signal_alert, p);
         char del_label[32];
         if (hold > 0.04f) {
             snprintf(del_label, sizeof(del_label), "HOLDING \xC2\xB7 %u%%",
@@ -1403,12 +1783,72 @@ static void draw_overlays(const struct framebuffer_surface *surface,
         } else {
             snprintf(del_label, sizeof(del_label), "HOLD TO DELETE");
         }
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_10, del_label, (float)SCREEN_CENTER_X,
-                               card_y + 163.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+        render_draw_text_alpha(surface, FONT_STYLE_MONO_9, del_label, (float)SCREEN_CENTER_X,
+                               282.5f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
                                hold > 0.48f ? 0xFFFFFFFFu : palette->signal_alert, p);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "SWIPE LEFT EDGE TO CANCEL",
-                               (float)SCREEN_CENTER_X, card_y + 214.0f, TEXT_ALIGN_CENTER,
-                               TEXT_BASELINE_MIDDLE, palette->ink_secondary, p);
+    }
+
+    /* 5b. Edit Songs Save Confirmation + 360-deg Hold Countdown */
+    if (controller->edit_save_confirm_progress > 0.01f) {
+        float p = controller->edit_save_confirm_progress;
+        render_draw_filled_rect_alpha(surface, 0.0f, 0.0f, (float)SCREEN_WIDTH,
+                                      (float)SCREEN_HEIGHT, palette->canvas, p * 0.94f);
+        render_draw_optical_matrix_ambient(surface, controller->elapsed_seconds, 0.0f, NULL,
+                                           palette, is_dark);
+
+        render_draw_text_alpha(surface, FONT_STYLE_MONO_9, "SAVE CHANGES", (float)SCREEN_CENTER_X,
+                               114.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                               palette->signal_highlight, p);
+        render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_15, controller->playlist_sheet_name,
+                                 (float)SCREEN_CENTER_X, 140.0f, 200.0f,
+                                 controller->elapsed_seconds, palette->ink_primary, p);
+
+        uint32_t added = 0u;
+        uint32_t removed = 0u;
+        library_edit_compute_diff(controller, &added, &removed);
+        char diff_label[48];
+        snprintf(diff_label, sizeof(diff_label), "+%u ADDED \xC2\xB7 -%u REMOVED", (unsigned)added,
+                 (unsigned)removed);
+        render_draw_text_alpha(surface, FONT_STYLE_MONO_10, diff_label, (float)SCREEN_CENTER_X,
+                               172.0f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                               palette->ink_secondary, p);
+
+        float hold = controller->edit_save_hold_progress;
+        render_draw_chamfer_plate_filled_aa(surface, 92.0f, 224.0f, 176.0f, 34.0f, 7.0f,
+                                            palette->signal_highlight,
+                                            p * (is_dark ? 0.18f : 0.14f));
+        if (hold > 0.01f) {
+            struct clip_rect save_clip = {92, 224, 92 + (int32_t)lroundf(176.0f * hold), 258};
+            render_draw_chamfer_plate_filled_clipped_aa(surface, 92.0f, 224.0f, 176.0f, 34.0f, 7.0f,
+                                                        &save_clip, palette->signal_highlight, p);
+            render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 168.0f,
+                               4.0f, TOP_ANGLE_RADIANS,
+                               TOP_ANGLE_RADIANS + hold * FULL_CIRCLE_RADIANS,
+                               palette->signal_highlight, p);
+        }
+        render_draw_chamfer_plate_stroked_aa(surface, 92.0f, 224.0f, 176.0f, 34.0f, 7.0f, 1.3f,
+                                             palette->signal_highlight, p);
+        char save_label[32];
+        if (hold > 0.04f) {
+            snprintf(save_label, sizeof(save_label), "HOLDING \xC2\xB7 %u%%",
+                     (unsigned)lroundf(hold * 100.0f));
+        } else {
+            snprintf(save_label, sizeof(save_label), "HOLD TO SAVE");
+        }
+        render_draw_text_alpha(surface, FONT_STYLE_MONO_10, save_label, (float)SCREEN_CENTER_X,
+                               241.5f, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                               hold > 0.48f ? palette->signal_highlight_ink
+                                            : palette->signal_highlight,
+                               p);
+    }
+
+    /* 6. Shared Full-Circle ADD TO PLAYLIST Picker */
+    if (controller->playlist_picker_progress > 0.01f) {
+        render_draw_playlist_picker_sheet(
+            surface, controller->playlist_picker_track_title, controller->playlist_picker_items,
+            controller->playlist_picker_count, controller->playlist_picker_scroll,
+            controller->playlist_picker_pressed_row, controller->playlist_picker_progress,
+            controller->elapsed_seconds, is_dark ? APPEARANCE_MODE_DARK : APPEARANCE_MODE_LIGHT);
     }
 
     if (controller->delete_completed_flash > 0.01f) {
@@ -1473,7 +1913,15 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
     }
 
     draw_peripheral_rim_sheen(surface, palette, is_dark, 1.0f);
-    draw_library_perspective_floor(surface, palette, is_dark, floor_scroll, 1.0f);
+    bool is_playlist_screen =
+        (view->kind == LIB_VIEW_PLAYLISTS || view->kind == LIB_VIEW_EDIT_SONGS ||
+         (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST));
+    if (is_playlist_screen) {
+        render_draw_optical_matrix_ambient(surface, controller->elapsed_seconds, 0.0f, NULL,
+                                           palette, is_dark);
+    } else {
+        draw_library_perspective_floor(surface, palette, is_dark, floor_scroll, 1.0f);
+    }
 
     /* Tracklist Crystal Overlay draws focused album sleeve behind translucent glass sheet */
     if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_ALBUM) {
@@ -1526,7 +1974,11 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
         float slide_x = (1.0f - trans_ease) * 28.0f * (float)controller->transition_direction;
         float body_alpha = render_ease_out_cubic(controller->transition_progress);
 
-        if (view->is_artist_detail || view->is_favorites_detail) {
+        if (view->kind == LIB_VIEW_EDIT_SONGS) {
+            draw_edit_songs_top_arc_header(surface, controller->playlist_sheet_name,
+                                           controller->edit_tab_blend, controller->elapsed_seconds,
+                                           palette, is_dark, 1.0f);
+        } else if (view->is_artist_detail || view->is_favorites_detail) {
             float blend = view->is_artist_detail ? controller->artist_mode_blend
                                                  : controller->favorites_mode_blend;
             float tab_fade = view->is_artist_detail ? controller->artist_tab_fade_progress
@@ -1557,6 +2009,18 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
                 draw_empty_state(surface, LIB_HUB_FAVORITES, "No Favorite Songs",
                                  "HOLD A SONG ROW TO FAVORITE", 152.0f, false,
                                  controller->elapsed_seconds, palette, is_dark, body_alpha);
+            } else if (view->kind == LIB_VIEW_PLAYLISTS && view->item_count == 0u) {
+                draw_empty_state(surface, LIB_HUB_PLAYLISTS, "No Playlists", "", 152.0f, false,
+                                 controller->elapsed_seconds, palette, is_dark, body_alpha);
+            } else if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST &&
+                       view->item_count == 0u) {
+                draw_empty_state(surface, LIB_HUB_PLAYLISTS, "Empty Mix",
+                                 "TAP EDIT TO ADD SONGS", 152.0f, false,
+                                 controller->elapsed_seconds, palette, is_dark, body_alpha);
+            } else if (view->kind == LIB_VIEW_EDIT_SONGS && view->item_count == 0u) {
+                draw_empty_state(surface, LIB_HUB_PLAYLISTS, "No Songs In Mix",
+                                 "SWITCH TO ALL TO ADD", 152.0f, false,
+                                 controller->elapsed_seconds, palette, is_dark, body_alpha);
             } else {
                 draw_curved_list_body(surface, controller, view, slide_x, 0.0f, body_alpha, palette,
                                       is_dark);
@@ -1576,6 +2040,19 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
                 draw_sort_button_glyph(surface, LIBRARY_ARTISTS_SORT_BTN_X,
                                        LIBRARY_ARTISTS_SORT_BTN_Y + bob, art_sort,
                                        art_sort != LIBRARY_SORT_ALPHABETICAL, palette, body_alpha);
+            } else if (view->kind == LIB_VIEW_PLAYLISTS) {
+                draw_bottom_curved_arc_dock(surface, controller->playlists_sort_mode, "+ ADD", true,
+                                            true, palette, is_dark, body_alpha);
+            } else if (view->kind == LIB_VIEW_TRACKS && view->source_type == LIB_TRACKS_PLAYLIST) {
+                draw_bottom_curved_arc_dock(surface, controller->playlist_detail_sort_mode, "EDIT",
+                                            false, true, palette, is_dark, body_alpha);
+            } else if (view->kind == LIB_VIEW_EDIT_SONGS) {
+                uint32_t added = 0u;
+                uint32_t removed = 0u;
+                library_edit_compute_diff(controller, &added, &removed);
+                bool has_changes = (added > 0u || removed > 0u);
+                draw_bottom_curved_arc_dock(surface, controller->edit_sort_mode, "SAVE",
+                                            has_changes, has_changes, palette, is_dark, body_alpha);
             }
         }
     }

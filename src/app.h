@@ -7,6 +7,7 @@
 
 #include "boot_sequence.h"
 #include "home_screen.h"
+#include "keyboard_controller.h"
 #include "library_controller.h"
 #include "library_cover_cache.h"
 #include "library_db.h"
@@ -39,6 +40,13 @@ enum ui_screen_state {
 };
 #define UI_STATE_READY UI_STATE_HOME
 
+enum app_keyboard_purpose {
+    APP_KBD_NONE = 0,
+    APP_KBD_CREATE_PLAYLIST = 1,
+    APP_KBD_RENAME_PLAYLIST = 2,
+    APP_KBD_CREATE_PLAYLIST_AND_ADD_TRACK = 3
+};
+
 struct app_runtime {
     const struct platform_operations *platform;
     enum ui_screen_state state;
@@ -63,6 +71,10 @@ struct app_runtime {
     struct playback_engine playback;
     struct now_playing_media now_playing_media;
     struct now_playing_controller now_playing;
+    struct keyboard_controller keyboard;
+    enum app_keyboard_purpose keyboard_purpose;
+    int64_t keyboard_target_id;
+    bool keyboard_return_to_now_playing;
     bool boot_player_configured;
     bool playback_state_restored;
     bool persistence_dirty;

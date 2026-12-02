@@ -2596,3 +2596,98 @@ void render_blit_rgb565_ellipse_rotated(const struct framebuffer_surface *surfac
         }
     }
 }
+
+void render_draw_optical_matrix_ambient(const struct framebuffer_surface *surface,
+                                        float elapsed_seconds, float transition_flash,
+                                        const float quadrant_flashes[4],
+                                        const struct appearance_palette *palette, bool is_dark) {
+    if (surface == NULL || surface->pixels == NULL || palette == NULL) {
+        return;
+    }
+
+    /* 1. Orthogonal telemetry grid (32 px cadence) */
+    float grid_alpha = is_dark ? 0.045f : 0.065f;
+    for (int32_t coord = 36; coord < 360; coord += 32) {
+        float coord_f = (float)coord;
+        render_draw_line_fast(surface, coord_f, 0.0f, coord_f, 359.0f, palette->ink_primary,
+                              grid_alpha);
+        render_draw_line_fast(surface, 0.0f, coord_f, 359.0f, coord_f, palette->ink_primary,
+                              grid_alpha);
+    }
+
+    /* 2. 18 deterministic grid-anchored fading pixel motes */
+    for (uint32_t mote_index = 0u; mote_index < 18u; mote_index++) {
+        float grid_x = (float)(((mote_index * 37u + 19u) % 10u) * 32u + 36u);
+        float grid_y = (float)(((mote_index * 53u + 11u) % 10u) * 32u + 36u);
+        float phase = (float)mote_index * 0.72f;
+        float speed = 0.55f + (float)(mote_index % 5u) * 0.16f;
+        float wave = 0.5f + 0.5f * sinf(elapsed_seconds * speed + phase);
+        float alpha = 0.06f + wave * 0.24f;
+        float mote_size = (mote_index % 3u == 0u) ? 3.0f : 2.0f;
+        float half_offset = (mote_size > 2.5f) ? 1.0f : 0.0f;
+        bool is_cyan = (mote_index % 4u == 0u);
+        uint32_t color = is_cyan ? palette->telemetry_cyan : palette->ink_primary;
+        if (!is_cyan) {
+            alpha *= 0.85f;
+        }
+        render_draw_filled_rect_alpha(surface, grid_x - half_offset, grid_y - half_offset,
+                                      mote_size, mote_size, color, alpha);
+    }
+
+    /* 3. Two slow orthogonal rail pulses (horizontal y=148, vertical x=212) */
+    for (uint32_t pulse_index = 0u; pulse_index < 2u; pulse_index++) {
+        bool is_horizontal = (pulse_index == 0u);
+        float rail_coord = is_horizontal ? 148.0f : 212.0f;
+        float speed = is_horizontal ? 0.08f : 0.06f;
+        float start_pos = is_horizontal ? 0.15f : 0.65f;
+        float wrapped_pos = fmodf(start_pos + elapsed_seconds * speed, 1.0f);
+        if (wrapped_pos < 0.0f) {
+            wrapped_pos += 1.0f;
+        }
+        float head = 28.0f + wrapped_pos * 304.0f;
+        uint32_t pulse_color =
+            is_horizontal ? palette->telemetry_cyan : palette->signal_highlight;
+        for (uint32_t trail_step = 0u; trail_step < 5u; trail_step++) {
+            float trail_pos = head - (float)trail_step * 6.0f;
+            float fade = (1.0f - (float)trail_step / 5.0f) * 0.34f;
+            if (is_horizontal) {
+                render_draw_filled_rect_alpha(surface, trail_pos, rail_coord, 2.0f, 2.0f,
+                                              pulse_color, fade);
+            } else {
+                render_draw_filled_rect_alpha(surface, rail_coord, trail_pos, 2.0f, 2.0f,
+                                              pulse_color, fade);
+            }
+        }
+    }
+
+    /* 4. Four intercardinal X registration marks */
+    static const float MARK_COORDS[4][2] = {
+        {68.0f, 108.0f},
+        {292.0f, 108.0f},
+        {68.0f, 252.0f},
+        {292.0f, 252.0f},
+    };
+    float clamped_transition = render_clamp_f32(transition_flash, 0.0f, 1.0f);
+    for (uint32_t mark_index = 0u; mark_index < 4u; mark_index++) {
+        float quadrant_flash =
+            (quadrant_flashes != NULL) ? render_clamp_f32(quadrant_flashes[mark_index], 0.0f, 1.0f)
+                                       : 0.0f;
+        float ignite = fmaxf(clamped_transition, quadrant_flash);
+        float base_alpha = 0.36f + 0.14f * sinf(elapsed_seconds * 1.4f + (float)mark_index);
+        float mark_alpha = render_clamp_f32(base_alpha + ignite, 0.0f, 1.0f);
+        bool highlighted = (ignite > 0.12f);
+        uint32_t mark_color = highlighted ? palette->signal_highlight : palette->ink_secondary;
+        float mark_width = (ignite > 0.2f) ? 1.7f : 1.1f;
+        render_draw_diagonal_mark(surface, MARK_COORDS[mark_index][0], MARK_COORDS[mark_index][1],
+                                  4.0f, mark_width, mark_color, mark_alpha);
+    }
+
+    /* 5. Opposing bezel sheen arcs (r = 174) */
+    float degrees_to_radians = FULL_CIRCLE_RADIANS / 360.0f;
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 174.0f, 2.2f,
+                       200.0f * degrees_to_radians, 255.0f * degrees_to_radians,
+                       palette->ink_primary, 0.20f);
+    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 174.0f, 2.2f,
+                       22.0f * degrees_to_radians, 76.0f * degrees_to_radians,
+                       palette->signal_highlight, is_dark ? 0.50f : 0.55f);
+}

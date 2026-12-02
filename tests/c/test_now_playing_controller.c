@@ -702,27 +702,29 @@ static void test_volume_180_arc_and_quick_actions_overlay_hiding(void) {
     step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
     TEST_ASSERT_TRUE(controller.quick_actions_progress > 0.99f);
 
-    /* (c) Mix+ via outside tap */
+    /* (c) Mix+ multi-toggle stays open, trailing '+' emits CREATE_PLAYLIST_FOR_TRACK, and left-edge swipe closes */
     tap_controller_point(&controller, 104, 238, 600ull, &effects, &volume_changed, &action);
     TEST_ASSERT_TRUE(controller.playlist_picker_open);
     step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
     TEST_ASSERT_TRUE(controller.quick_actions_progress < 0.01f);
-    controller.quick_actions_idle_timer = 0.5f;
-    tap_controller_point(&controller, 30, 180, 650ull, &effects, &volume_changed, &action);
-    TEST_ASSERT_FALSE(controller.playlist_picker_open);
-    TEST_ASSERT_TRUE(controller.quick_actions_open);
-    TEST_ASSERT_TRUE(controller.quick_actions_idle_timer >=
-                     NP_QUICK_ACTIONS_AUTO_CLOSE_SECONDS - 0.01f);
-    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
-    TEST_ASSERT_TRUE(controller.quick_actions_progress > 0.99f);
 
-    /* (c) Mix+ via playlist row toggle */
-    tap_controller_point(&controller, 104, 238, 700ull, &effects, &volume_changed, &action);
+    /* Tap playlist row 0 at (180, 126) -> toggles membership AND stays open */
+    tap_controller_point(&controller, 180, 126, 650ull, &effects, &volume_changed, &action);
     TEST_ASSERT_TRUE(controller.playlist_picker_open);
-    step_controller_frames(&controller, 30u, &effects, &volume_changed, &action);
-    TEST_ASSERT_TRUE(controller.quick_actions_progress < 0.01f);
+    TEST_ASSERT_TRUE(controller.picker_items[0].contains_track);
+
+    /* Tap trailing '+' row (row index 1 at y = 200) -> emits NP_ACTION_CREATE_PLAYLIST_FOR_TRACK */
+    tap_controller_point(&controller, 180, 200, 700ull, &effects, &volume_changed, &action);
+    TEST_ASSERT_EQ_I32(NP_ACTION_CREATE_PLAYLIST_FOR_TRACK, action);
+
+    /* Left-edge swipe closes picker cleanly and restores quick actions */
     controller.quick_actions_idle_timer = 0.5f;
-    tap_controller_point(&controller, 180, 148, 750ull, &effects, &volume_changed, &action);
+    struct touch_event pick_down = {TOUCH_EVENT_DOWN, 26, 180, 750ull};
+    struct touch_event pick_move = {TOUCH_EVENT_MOVE, 92, 180, 776ull};
+    struct touch_event pick_up = {TOUCH_EVENT_UP, 92, 180, 800ull};
+    now_playing_controller_handle_touch(&controller, &pick_down, &effects, &volume_changed, &action);
+    now_playing_controller_handle_touch(&controller, &pick_move, &effects, &volume_changed, &action);
+    now_playing_controller_handle_touch(&controller, &pick_up, &effects, &volume_changed, &action);
     TEST_ASSERT_FALSE(controller.playlist_picker_open);
     TEST_ASSERT_TRUE(controller.quick_actions_open);
     TEST_ASSERT_TRUE(controller.quick_actions_idle_timer >=

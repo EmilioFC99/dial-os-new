@@ -16,6 +16,7 @@ int main(void) {
     run_playback_engine_tests();
     run_now_playing_media_tests();
     run_now_playing_controller_tests();
+    run_keyboard_controller_tests();
     run_render_tests();
     run_app_tests();
 

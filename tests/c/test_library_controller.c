@@ -232,14 +232,15 @@ static void test_sort_wheel_quick_seek_and_long_press_overlays(void) {
     struct touch_event pl_up = {TOUCH_EVENT_UP, 180, 126, 6750ull};
     library_controller_handle_touch(&ctrl, &pl_up, &action);
 
-    /* Hold to Delete at (180, 250) for 1.15s */
-    struct touch_event del_down = {TOUCH_EVENT_DOWN, 180, 250, 7000ull};
+    /* Hold to Delete at (180, 282) for 1.15s */
+    struct touch_event del_down = {TOUCH_EVENT_DOWN, 180, 282, 7000ull};
     library_controller_handle_touch(&ctrl, &del_down, &action);
     step_for_seconds(&ctrl, 1.15f);
     TEST_ASSERT_FALSE(ctrl.playlist_sheet_open);
     TEST_ASSERT_TRUE(library_db_read_counts(&db, &counts));
     TEST_ASSERT_EQ_U32(0u, counts.playlists);
-    TEST_ASSERT_EQ_I32(LIB_VIEW_EMPTY, library_controller_current_view(&ctrl)->kind);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_PLAYLISTS, library_controller_current_view(&ctrl)->kind);
+    TEST_ASSERT_EQ_U32(0u, library_controller_current_view(&ctrl)->item_count);
 
     library_controller_destroy(&ctrl);
     library_db_close(&db);
@@ -305,7 +306,7 @@ static void test_track_row_long_press_quick_action(void) {
     struct touch_event hold2_up = {TOUCH_EVENT_UP, 180, 126, 3540ull};
     library_controller_handle_touch(&controller, &hold2_up, &action);
 
-    send_tap(&controller, 180, 196, 3600ull, &action);
+    send_tap(&controller, 128, 196, 3600ull, &action);
     TEST_ASSERT_TRUE(action.state_dirty);
     TEST_ASSERT_TRUE(library_db_read_counts(&db, &counts));
     TEST_ASSERT_EQ_U32(1u, counts.favorite_tracks);
@@ -354,7 +355,7 @@ static void test_track_row_long_press_quick_action(void) {
     TEST_ASSERT_EQ_I32(LIB_QA_TRACK, controller.quick_action_kind);
     struct touch_event fav_hold_up = {TOUCH_EVENT_UP, 180, 126, 7040ull};
     library_controller_handle_touch(&controller, &fav_hold_up, &action);
-    send_tap(&controller, 180, 196, 7100ull, &action);
+    send_tap(&controller, 128, 196, 7100ull, &action);
     TEST_ASSERT_TRUE(action.state_dirty);
     TEST_ASSERT_TRUE(library_db_read_counts(&db, &counts));
     TEST_ASSERT_EQ_U32(0u, counts.favorite_tracks);
@@ -624,6 +625,104 @@ static void test_albums_sort_pill_and_swipe_up_down(void) {
     (void)unlink(database_path);
 }
 
+static void test_playlist_management_edit_and_picker(void) {
+    struct library_db db;
+    char db_path[128];
+    build_test_db(&db, db_path, sizeof(db_path));
+
+    int64_t pl_id = 0;
+    TEST_ASSERT_TRUE(library_db_create_playlist(&db, "Road", 1500, &pl_id));
+
+    struct library_controller ctrl;
+    library_controller_initialize(&ctrl, &db, NULL);
+    struct library_controller_action action;
+
+    /* Open Playlists from Hub (pair 0, right tile = (244, 152)) */
+    send_tap(&ctrl, 244, 152, 1000ull, &action);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_PLAYLISTS, library_controller_current_view(&ctrl)->kind);
+
+    /* Bottom-right + ADD arc emits CREATE_PLAYLIST */
+    send_tap(&ctrl, 232, 332, 1100ull, &action);
+    TEST_ASSERT_EQ_I32(LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_PLAYLIST, action.kind);
+
+    /* Long-press playlist row ("Road" is row 1 at y=200) -> 2x2 Action Sheet; tap EDIT */
+    struct touch_event pl_down = {TOUCH_EVENT_DOWN, 180, 200, 1200ull};
+    library_controller_handle_touch(&ctrl, &pl_down, &action);
+    step_for_seconds(&ctrl, 0.52f);
+    TEST_ASSERT_TRUE(ctrl.playlist_sheet_open);
+    library_controller_handle_touch(&ctrl, &(struct touch_event){TOUCH_EVENT_UP, 180, 200, 1720ull},
+                                    &action);
+
+    send_tap(&ctrl, 128, 216, 1800ull, &action); /* EDIT medallion */
+    TEST_ASSERT_FALSE(ctrl.playlist_sheet_open);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_EDIT_SONGS, library_controller_current_view(&ctrl)->kind);
+    TEST_ASSERT_FALSE(ctrl.edit_tab_in_mix);
+
+    /* Stage first two tracks in ALL SONGS */
+    send_tap(&ctrl, 180, 126, 1900ull, &action);
+    send_tap(&ctrl, 180, 200, 2000ull, &action);
+    uint32_t added = 0u, removed = 0u;
+    library_edit_compute_diff(&ctrl, &added, &removed);
+    TEST_ASSERT_EQ_U32(2u, added);
+
+    /* Switch to IN MIX tab and unstage first track (stays visible in IN MIX until saved) */
+    send_tap(&ctrl, 240, 28, 2100ull, &action);
+    TEST_ASSERT_TRUE(ctrl.edit_tab_in_mix);
+    TEST_ASSERT_EQ_U32(2u, library_controller_current_view(&ctrl)->item_count);
+    send_tap(&ctrl, 180, 126, 2200ull, &action);
+    TEST_ASSERT_EQ_U32(2u, library_controller_current_view(&ctrl)->item_count);
+    library_edit_compute_diff(&ctrl, &added, &removed);
+    TEST_ASSERT_EQ_U32(1u, added);
+
+    /* Tap bottom-right SAVE arc -> Save Confirm -> 1.15s HOLD TO SAVE commits diff */
+    send_tap(&ctrl, 232, 332, 2300ull, &action);
+    TEST_ASSERT_TRUE(ctrl.edit_save_confirm_open);
+    library_controller_handle_touch(&ctrl, &(struct touch_event){TOUCH_EVENT_DOWN, 180, 240, 2400ull},
+                                    &action);
+    step_for_seconds(&ctrl, 1.15f);
+    TEST_ASSERT_FALSE(ctrl.edit_save_confirm_open);
+    TEST_ASSERT_EQ_I32(LIB_VIEW_PLAYLISTS, library_controller_current_view(&ctrl)->kind);
+    TEST_ASSERT_EQ_I32(pl_id, library_controller_take_mutated_playlist_id(&ctrl));
+    struct library_db_collection pl_tracks = {LIBRARY_DB_COLLECTION_TRACKS_PLAYLIST, pl_id};
+    TEST_ASSERT_EQ_U32(1u, library_db_count(&db, &pl_tracks));
+
+    /* Long-press playlist -> SHUFFLE medallion emits play_first_track_id == 0 (random start) */
+    library_controller_handle_touch(&ctrl, &(struct touch_event){TOUCH_EVENT_DOWN, 180, 200, 3600ull},
+                                    &action);
+    step_for_seconds(&ctrl, 0.52f);
+    library_controller_handle_touch(&ctrl, &(struct touch_event){TOUCH_EVENT_UP, 180, 200, 4120ull},
+                                    &action);
+    send_tap(&ctrl, 232, 146, 4200ull, &action);
+    TEST_ASSERT_EQ_I32(LIBRARY_ACTION_PLAY_TRACKS, action.kind);
+    TEST_ASSERT_TRUE(action.play_has_shuffle_override);
+    TEST_ASSERT_TRUE(action.play_shuffle);
+    TEST_ASSERT_EQ_I32(0, (int32_t)action.play_first_track_id);
+
+    /* Open All songs -> long-press track -> MIX+ medallion -> full-circle picker + trailing '+' */
+    library_controller_reset_to_hub(&ctrl, true);
+    ctrl.view_stack[0].scroll_position = 2.0f;
+    ctrl.view_stack[0].target_index = 2;
+    send_tap(&ctrl, 244, 152, 4300ull, &action);
+    step_for_seconds(&ctrl, 0.35f);
+    library_controller_handle_touch(&ctrl, &(struct touch_event){TOUCH_EVENT_DOWN, 180, 126, 4700ull},
+                                    &action);
+    step_for_seconds(&ctrl, 0.52f);
+    library_controller_handle_touch(&ctrl, &(struct touch_event){TOUCH_EVENT_UP, 180, 126, 5220ull},
+                                    &action);
+    TEST_ASSERT_TRUE(ctrl.quick_actions_open);
+    send_tap(&ctrl, 232, 196, 5300ull, &action); /* MIX+ medallion */
+    TEST_ASSERT_TRUE(ctrl.playlist_picker_open);
+    TEST_ASSERT_EQ_U32(2u, ctrl.playlist_picker_count);
+
+    /* Tap trailing '+' row (row index 2, scroll=0 -> y = 126 + 2*74 = 274) */
+    send_tap(&ctrl, 180, 274, 5400ull, &action);
+    TEST_ASSERT_EQ_I32(LIBRARY_ACTION_OPEN_KEYBOARD_CREATE_FOR_TRACK, action.kind);
+
+    library_controller_destroy(&ctrl);
+    library_db_close(&db);
+    (void)unlink(db_path);
+}
+
 void run_library_controller_tests(void) {
     printf("Suite: library_controller\n");
     RUN_TEST(test_geometry_formulas);
@@ -633,4 +732,5 @@ void run_library_controller_tests(void) {
     RUN_TEST(test_favorites_excludes_liked_first_sort);
     RUN_TEST(test_sliding_window_prefetch_beyond_96_rows);
     RUN_TEST(test_albums_sort_pill_and_swipe_up_down);
+    RUN_TEST(test_playlist_management_edit_and_picker);
 }
