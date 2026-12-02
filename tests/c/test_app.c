@@ -304,6 +304,59 @@ static void test_crash_atomic_files_and_readonly_fallback(void) {
     rmdir(temp_directory);
 }
 
+static void test_crash_log_line_formatting_and_append(void) {
+    struct crash_record record = {11, 0x10ull, 0x20ull, 0x30ull, 500ull, 2, 3u};
+
+    char line_buffer[CRASH_LOG_BUFFER_BYTES];
+    size_t line_length = crash_format_log_line(&record, line_buffer, sizeof(line_buffer));
+    TEST_ASSERT_TRUE(line_length > 0u);
+    TEST_ASSERT_EQ_STR(
+        "[500ms] CRASH signal=11 si_addr=0x00000010 pc=0x00000020 ra=0x00000030 "
+        "ui_state=2 crash_count=3\n",
+        line_buffer);
+    TEST_ASSERT_EQ_U32(0u, (uint32_t)crash_format_log_line(NULL, line_buffer, sizeof(line_buffer)));
+    TEST_ASSERT_EQ_U32(0u, (uint32_t)crash_format_log_line(&record, NULL, sizeof(line_buffer)));
+    TEST_ASSERT_EQ_U32(0u, (uint32_t)crash_format_log_line(&record, line_buffer, 0u));
+
+    char temp_template[] = "/tmp/dialos_crash_append_XXXXXX";
+    char *temp_directory = mkdtemp(temp_template);
+    TEST_ASSERT_TRUE(temp_directory != NULL);
+
+    char log_dir[256];
+    char log_path[256];
+    snprintf(log_dir, sizeof(log_dir), "%s/.dial-os", temp_directory);
+    snprintf(log_path, sizeof(log_path), "%s/.dial-os/dialos.log", temp_directory);
+
+    TEST_ASSERT_FALSE(crash_append_log_line(&record, false, log_dir, log_path));
+    TEST_ASSERT_FALSE(crash_append_log_line(NULL, true, log_dir, log_path));
+    TEST_ASSERT_FALSE(crash_append_log_line(&record, true, log_dir, NULL));
+
+    TEST_ASSERT_EQ_I32(0, mkdir(log_dir, 0755));
+    FILE *seed_file = fopen(log_path, "w");
+    TEST_ASSERT_TRUE(seed_file != NULL);
+    fputs("[0ms] BOOT start appearance=dark crash_count=0\n", seed_file);
+    fclose(seed_file);
+
+    TEST_ASSERT_TRUE(crash_append_log_line(&record, true, log_dir, log_path));
+
+    FILE *read_file = fopen(log_path, "r");
+    TEST_ASSERT_TRUE(read_file != NULL);
+    char contents[512];
+    size_t read_bytes = fread(contents, 1u, sizeof(contents) - 1u, read_file);
+    contents[read_bytes] = '\0';
+    fclose(read_file);
+
+    TEST_ASSERT_TRUE(strstr(contents, "[0ms] BOOT start appearance=dark crash_count=0\n") != NULL);
+    TEST_ASSERT_TRUE(
+        strstr(contents,
+               "[500ms] CRASH signal=11 si_addr=0x00000010 pc=0x00000020 ra=0x00000030 "
+               "ui_state=2 crash_count=3\n") != NULL);
+
+    unlink(log_path);
+    rmdir(log_dir);
+    rmdir(temp_directory);
+}
+
 static void advance_runtime_ticks(struct app_runtime *runtime, struct fake_platform_context *fake,
                                   uint64_t duration_ms) {
     uint64_t end_ns = fake->now_ns + duration_ms * NANOSECONDS_PER_MILLISECOND;
@@ -1345,6 +1398,7 @@ void run_app_tests(void) {
     printf("Suite: app\n");
     RUN_TEST(test_crash_formatting_and_count_parsing);
     RUN_TEST(test_crash_atomic_files_and_readonly_fallback);
+    RUN_TEST(test_crash_log_line_formatting_and_append);
     RUN_TEST(test_nominal_boot_aa24_retry_and_a607);
     RUN_TEST(test_warning_timeout_and_late_recovery);
     RUN_TEST(test_aa22_delayed_sd_probes_and_stability_reset);

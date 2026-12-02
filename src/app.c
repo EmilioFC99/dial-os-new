@@ -243,6 +243,65 @@ bool crash_write_log_atomic(const struct crash_record *record, bool sd_mounted,
     return ok;
 }
 
+size_t crash_format_log_line(const struct crash_record *record,
+                             char *output_buffer, size_t buffer_capacity) {
+    if (output_buffer == NULL || buffer_capacity == 0u) {
+        return 0u;
+    }
+    output_buffer[0] = '\0';
+    if (record == NULL) {
+        return 0u;
+    }
+
+    size_t offset = 0u;
+    offset = append_literal(output_buffer, buffer_capacity, offset, "[");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->uptime_ms);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "ms] CRASH signal=");
+    offset = append_decimal_i32(output_buffer, buffer_capacity, offset, record->signal_number);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " si_addr=");
+    offset = append_hex_u64(output_buffer, buffer_capacity, offset, record->fault_address);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " pc=");
+    offset = append_hex_u64(output_buffer, buffer_capacity, offset, record->program_counter);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " ra=");
+    offset = append_hex_u64(output_buffer, buffer_capacity, offset, record->return_address);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " ui_state=");
+    offset = append_decimal_i32(output_buffer, buffer_capacity, offset, record->ui_state);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " crash_count=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->crash_count);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "\n");
+    return offset;
+}
+
+bool crash_append_log_line(const struct crash_record *record, bool sd_mounted,
+                           const char *directory_path, const char *log_path) {
+    if (record == NULL || !sd_mounted || log_path == NULL) {
+        return false;
+    }
+    if (directory_path != NULL && mkdir(directory_path, 0755) != 0 && errno != EEXIST) {
+        return false;
+    }
+
+    char line_buffer[CRASH_LOG_BUFFER_BYTES];
+    size_t line_length = crash_format_log_line(record, line_buffer, sizeof(line_buffer));
+    if (line_length == 0u) {
+        return false;
+    }
+
+    int write_fd = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (write_fd < 0) {
+        return false;
+    }
+
+    bool ok = write_all_posix(write_fd, line_buffer, line_length);
+    if (ok && fsync(write_fd) != 0) {
+        ok = false;
+    }
+    if (close(write_fd) != 0) {
+        ok = false;
+    }
+    return ok;
+}
+
 static uint64_t elapsed_ms_since(uint64_t later_ns, uint64_t earlier_ns) {
     if (later_ns <= earlier_ns) {
         return 0ull;

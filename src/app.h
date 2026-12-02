@@ -133,6 +133,10 @@ uint32_t crash_increment_count_file(const char *count_path, const char *temp_pat
 bool crash_write_log_atomic(const struct crash_record *record, bool sd_mounted,
                             const char *directory_path, const char *temp_path,
                             const char *final_path);
+size_t crash_format_log_line(const struct crash_record *record,
+                             char *output_buffer, size_t buffer_capacity);
+bool crash_append_log_line(const struct crash_record *record, bool sd_mounted,
+                           const char *directory_path, const char *log_path);
 
 /* Phase 1 runtime state machine */
 void app_initialize(struct app_runtime *runtime, const struct platform_operations *platform);
