@@ -25,6 +25,7 @@ struct appearance_palette {
     uint32_t signal_highlight_ink;
     uint32_t signal_alert;
     uint32_t signal_alert_ink;
+    uint32_t telemetry_cyan;
     struct cube_face_palette cube_highlight_faces;
     struct cube_face_palette cube_ink_faces;
     uint32_t cube_wireframe;
