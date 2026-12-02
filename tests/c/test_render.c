@@ -1115,6 +1115,165 @@ static void test_keyboard_screens_dark_and_light(void) {
     free(pixels);
 }
 
+static void test_render_playlists_and_picker_smoke(void) {
+    const uint32_t stride_pixels = 384u;
+    const uint32_t canary_value = 0xCAFEBABEu;
+    size_t buffer_pixels = (size_t)stride_pixels * SCREEN_HEIGHT;
+    uint32_t *pixels = malloc(buffer_pixels * sizeof(uint32_t));
+    TEST_ASSERT_TRUE(pixels != NULL);
+    for (size_t index = 0u; index < buffer_pixels; index++) {
+        pixels[index] = canary_value;
+    }
+    struct framebuffer_surface surface = {.pixels = pixels, .stride_pixels = stride_pixels};
+
+    char db_directory[128];
+    snprintf(db_directory, sizeof(db_directory), "/tmp/dialos_pl_render_test_%d", (int)getpid());
+    char rm_cmd[160];
+    snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf \"%s\"", db_directory);
+    (void)system(rm_cmd);
+    mkdir(db_directory, 0755);
+
+    struct library_db db;
+    TEST_ASSERT_TRUE(library_db_open(&db, db_directory));
+    struct library_db_track_input tracks[2] = {
+        {.path = "/sd/p1.flac", .title = "Night Drive", .artist = "A1", .album = "LP1",
+         .genre = "Synth", .track_number = 1u, .duration_seconds = 180u,
+         .mtime_seconds = 1700000000ll, .audio_fingerprint = 0x201ull},
+        {.path = "/sd/p2.flac", .title = "Dawn Pulse", .artist = "A2", .album = "LP2",
+         .genre = "Ambient", .track_number = 1u, .duration_seconds = 200u,
+         .mtime_seconds = 1710000000ll, .audio_fingerprint = 0x202ull},
+    };
+    for (uint32_t idx = 0u; idx < 2u; idx++) {
+        TEST_ASSERT_TRUE(library_db_upsert_track(&db, &tracks[idx], 0, NULL));
+    }
+    TEST_ASSERT_TRUE(library_db_recompute_aggregates(&db, NULL, 0u, NULL));
+
+    struct library_controller ctrl;
+    library_controller_initialize(&ctrl, &db, NULL);
+    struct library_controller_action action;
+
+    static const enum appearance_mode MODES[2] = {APPEARANCE_MODE_DARK, APPEARANCE_MODE_LIGHT};
+    for (uint32_t mode_idx = 0u; mode_idx < 2u; mode_idx++) {
+        enum appearance_mode mode = MODES[mode_idx];
+        uint32_t canvas = theme_get_palette(mode)->canvas;
+
+        /* 1. Empty Playlists view (+ NEW PLAYLIST CTA + lower arc dock) */
+        library_controller_reset_to_hub(&ctrl, true);
+        struct touch_event pl_down = {TOUCH_EVENT_DOWN, 244, 152, 100ull};
+        struct touch_event pl_up = {TOUCH_EVENT_UP, 244, 152, 140ull};
+        library_controller_handle_touch(&ctrl, &pl_down, &action);
+        library_controller_handle_touch(&ctrl, &pl_up, &action);
+        ctrl.transition_progress = 1.0f;
+        render_draw_library_frame(&surface, &ctrl, mode, 0.0f);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        /* 2. Shared Full-Circle ADD TO PLAYLIST Sheet (0 playlists trailing '+', then 3 items) */
+        render_draw_playlist_picker_sheet(&surface, "Night Drive", NULL, 0u, 0.0f, 0, 1.0f, 0.5f,
+                                          mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        struct library_db_playlist_membership items[3] = {
+            {.playlist_id = 1, .name = "Late Mix", .contains_track = true},
+            {.playlist_id = 2, .name = "Road Trip", .contains_track = false},
+            {.playlist_id = 3, .name = "Focus", .contains_track = true},
+        };
+        render_draw_playlist_picker_sheet(&surface, "Night Drive", items, 3u, 0.0f, 1, 1.0f, 1.2f,
+                                          mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+    }
+
+    /* 3. Populated Playlists + 2x2 Action Sheet + Edit Songs + Save Confirm + LIB_QA_TRACK */
+    int64_t pl_id = 0;
+    TEST_ASSERT_TRUE(library_db_create_playlist(&db, "Road Trip", 1500, &pl_id));
+    library_controller_refresh_catalog_views(&ctrl);
+    library_controller_reset_to_hub(&ctrl, true);
+    struct touch_event pl_down2 = {TOUCH_EVENT_DOWN, 244, 152, 200ull};
+    struct touch_event pl_up2 = {TOUCH_EVENT_UP, 244, 152, 240ull};
+    library_controller_handle_touch(&ctrl, &pl_down2, &action);
+    library_controller_handle_touch(&ctrl, &pl_up2, &action);
+    ctrl.transition_progress = 1.0f;
+
+    for (uint32_t mode_idx = 0u; mode_idx < 2u; mode_idx++) {
+        enum appearance_mode mode = MODES[mode_idx];
+        uint32_t canvas = theme_get_palette(mode)->canvas;
+
+        render_draw_library_frame(&surface, &ctrl, mode, 0.0f);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        ctrl.playlist_sheet_open = true;
+        ctrl.playlist_sheet_progress = 1.0f;
+        ctrl.playlist_sheet_id = pl_id;
+        snprintf(ctrl.playlist_sheet_name, sizeof(ctrl.playlist_sheet_name), "Road Trip");
+        ctrl.playlist_sheet_track_count = 1u;
+        ctrl.delete_hold_progress = 0.5f;
+        render_draw_library_frame(&surface, &ctrl, mode, 0.0f);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+        ctrl.playlist_sheet_open = false;
+        ctrl.playlist_sheet_progress = 0.0f;
+        ctrl.delete_hold_progress = 0.0f;
+
+        ctrl.quick_actions_open = true;
+        ctrl.quick_actions_progress = 1.0f;
+        ctrl.quick_action_kind = LIB_QA_TRACK;
+        snprintf(ctrl.quick_action_row.title, sizeof(ctrl.quick_action_row.title), "Night Drive");
+        snprintf(ctrl.quick_action_row.subtitle, sizeof(ctrl.quick_action_row.subtitle), "A1");
+        ctrl.quick_action_pressed = true;
+        ctrl.quick_action_pressed_button = 1;
+        render_draw_library_frame(&surface, &ctrl, mode, 0.0f);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+        ctrl.quick_actions_open = false;
+        ctrl.quick_actions_progress = 0.0f;
+        ctrl.quick_action_pressed = false;
+    }
+
+    /* Enter Edit Songs via 2x2 EDIT medallion and render ALL SONGS, IN MIX, and Save Confirm */
+    struct touch_event hold_down = {TOUCH_EVENT_DOWN, 180, 126, 300ull};
+    library_controller_handle_touch(&ctrl, &hold_down, &action);
+    for (uint32_t tick = 0u; tick < 26u; tick++) {
+        library_controller_step(&ctrl, 0.02f);
+    }
+    struct touch_event hold_up = {TOUCH_EVENT_UP, 180, 126, 820ull};
+    library_controller_handle_touch(&ctrl, &hold_up, &action);
+    struct touch_event edit_down = {TOUCH_EVENT_DOWN, 128, 216, 900ull};
+    struct touch_event edit_up = {TOUCH_EVENT_UP, 128, 216, 940ull};
+    library_controller_handle_touch(&ctrl, &edit_down, &action);
+    library_controller_handle_touch(&ctrl, &edit_up, &action);
+    ctrl.transition_progress = 1.0f;
+
+    /* Stage 1 track */
+    struct touch_event row_down = {TOUCH_EVENT_DOWN, 180, 126, 1000ull};
+    struct touch_event row_up = {TOUCH_EVENT_UP, 180, 126, 1040ull};
+    library_controller_handle_touch(&ctrl, &row_down, &action);
+    library_controller_handle_touch(&ctrl, &row_up, &action);
+    render_draw_library_frame(&surface, &ctrl, APPEARANCE_MODE_DARK, 0.0f);
+    assert_full_canvas_and_content_present(pixels, stride_pixels,
+                                           theme_get_palette(APPEARANCE_MODE_DARK)->canvas);
+
+    /* Switch to IN MIX tab */
+    struct touch_event tab_down = {TOUCH_EVENT_DOWN, 240, 28, 1100ull};
+    struct touch_event tab_up = {TOUCH_EVENT_UP, 240, 28, 1140ull};
+    library_controller_handle_touch(&ctrl, &tab_down, &action);
+    library_controller_handle_touch(&ctrl, &tab_up, &action);
+    ctrl.edit_tab_blend = 1.0f;
+    render_draw_library_frame(&surface, &ctrl, APPEARANCE_MODE_LIGHT, 0.0f);
+    assert_full_canvas_and_content_present(pixels, stride_pixels,
+                                           theme_get_palette(APPEARANCE_MODE_LIGHT)->canvas);
+
+    /* Save Confirm overlay */
+    ctrl.edit_save_confirm_open = true;
+    ctrl.edit_save_confirm_progress = 1.0f;
+    ctrl.edit_save_hold_progress = 0.5f;
+    render_draw_library_frame(&surface, &ctrl, APPEARANCE_MODE_DARK, 0.0f);
+    assert_full_canvas_and_content_present(pixels, stride_pixels,
+                                           theme_get_palette(APPEARANCE_MODE_DARK)->canvas);
+
+    TEST_ASSERT_EQ_U32(canary_value, pixels[SCREEN_WIDTH]);
+    library_controller_destroy(&ctrl);
+    library_db_close(&db);
+    (void)system(rm_cmd);
+    free(pixels);
+}
+
 void run_render_tests(void) {
     printf("Suite: render\n");
     RUN_TEST(test_coordinate_mapping_and_circles);
@@ -1128,4 +1287,5 @@ void run_render_tests(void) {
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_qol_visual_invariants);
     RUN_TEST(test_keyboard_screens_dark_and_light);
+    RUN_TEST(test_render_playlists_and_picker_smoke);
 }

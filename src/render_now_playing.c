@@ -2,6 +2,7 @@
 
 #include "font_atlas.h"
 #include "home_screen.h"
+#include "render_library.h"
 #include "render_primitives.h"
 
 #include <math.h>
@@ -588,59 +589,15 @@ static void draw_quick_actions(const struct framebuffer_surface *surface,
 }
 
 static void draw_playlist_picker(const struct framebuffer_surface *surface,
-                                 const struct now_playing_controller *controller,
-                                 const struct appearance_palette *palette) {
-    float alpha = controller->playlist_picker_progress;
-    if (alpha <= ALPHA_VISIBILITY_THRESHOLD || controller->engine == NULL) {
+                                 const struct now_playing_controller *controller, bool is_dark) {
+    if (controller == NULL || controller->engine == NULL) {
         return;
     }
-
-    render_draw_chamfer_plate_filled_aa(surface, 66.0f, 78.0f, 228.0f, 202.0f, 10.0f,
-                                        palette->surface, 0.96f * alpha);
-    render_draw_chamfer_plate_stroked_aa(surface, 66.0f, 78.0f, 228.0f, 202.0f, 10.0f, 1.5f,
-                                         palette->hairline_strong, alpha);
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "ADD TO PLAYLIST", 180.0f, 95.0f,
-                           TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->signal_highlight, alpha);
-
-    struct clip_rect trk_clip = {80, 102, 280, 124};
-    render_draw_marquee_text_rect_clipped(
-        surface, FONT_STYLE_DISPLAY_13, controller->engine->active_track.title, 180.0f, 113.0f,
-        200.0f, controller->elapsed_seconds, &trk_clip, palette->ink_primary, alpha);
-
-    uint32_t visible = controller->picker_count < NP_PICKER_VISIBLE_ROWS
-                           ? controller->picker_count
-                           : NP_PICKER_VISIBLE_ROWS;
-    uint32_t base_offset = 0u;
-    if (controller->picker_count > NP_PICKER_VISIBLE_ROWS) {
-        base_offset = (uint32_t)render_clamp_f32(
-            roundf(controller->picker_scroll), 0.0f,
-            (float)(controller->picker_count - NP_PICKER_VISIBLE_ROWS));
-    }
-    for (uint32_t row = 0u; row < visible; row++) {
-        uint32_t item_idx = base_offset + row;
-        const struct library_db_playlist_membership *item = &controller->picker_items[item_idx];
-        float ry = 132.0f + (float)row * 35.0f;
-        bool pressed = (controller->picker_pressed_row == (int32_t)item_idx);
-        render_draw_chamfer_plate_filled_aa(surface, 78.0f, ry, 204.0f, 32.0f, 6.0f,
-                                            pressed ? palette->signal_highlight : palette->canvas,
-                                            alpha * (pressed ? 0.25f : 0.85f));
-        render_draw_chamfer_plate_stroked_aa(
-            surface, 78.0f, ry, 204.0f, 32.0f, 6.0f, 1.2f,
-            item->contains_track ? palette->signal_highlight : palette->hairline_strong, alpha);
-        struct clip_rect name_clip = {88, (int32_t)ry + 4, 212, (int32_t)ry + 28};
-        render_draw_text_rect_clipped_alpha(surface, FONT_STYLE_DISPLAY_11, item->name, 88.0f,
-                                            ry + 16.0f, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE,
-                                            &name_clip, palette->ink_primary, alpha);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9,
-                               item->contains_track ? "ADDED" : "+ ADD", 272.0f, ry + 16.0f,
-                               TEXT_ALIGN_RIGHT, TEXT_BASELINE_MIDDLE,
-                               item->contains_track ? palette->signal_highlight
-                                                    : palette->ink_secondary,
-                               alpha);
-    }
-
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, "SWIPE LEFT EDGE TO CLOSE", 180.0f, 270.0f,
-                           TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->ink_secondary, alpha);
+    render_draw_playlist_picker_sheet(
+        surface, controller->engine->active_track.title, controller->picker_items,
+        controller->picker_count, controller->picker_scroll, controller->picker_pressed_row,
+        controller->playlist_picker_progress, controller->elapsed_seconds,
+        is_dark ? APPEARANCE_MODE_DARK : APPEARANCE_MODE_LIGHT);
 }
 
 static const char *format_kind_label(uint8_t format_kind) {
@@ -1135,7 +1092,7 @@ void render_draw_now_playing_frame(const struct framebuffer_surface *surface,
         draw_lyrics_overlay(surface, controller, palette);
         draw_seek_and_edge_ring(surface, controller, palette);
         draw_quick_actions(surface, controller, palette, is_dark);
-        draw_playlist_picker(surface, controller, palette);
+        draw_playlist_picker(surface, controller, is_dark);
         draw_details_sheet(surface, controller, cover_cache, palette);
         draw_queue_sheet(surface, controller, palette);
         draw_volume_hud(surface, controller, palette);
