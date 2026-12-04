@@ -21,6 +21,8 @@ The existing Dial Iris page maps cover the 95 printable ASCII characters. Repeat
 
 ## Shape and physical check
 
-The optical disc in reference 09 supplies the perimeter divisions. The four center controls share a circular outline with the character chooser so the listener’s eye has one destination. The active group moves inward on contact. The selected slice takes the signal color and its character appears beneath the text field, clear of the thumb. References 04 and 13 and the illustrated manifesto guide the contrast between the quiet controls and the active selection.
+The rim is one grooved platter with short registration marks between the eight groups. A pale text plate cuts across its top, borrowing the printed-label treatment of reference 09. Inside the platter, a narrow reflective lip surrounds four chamfered keys. This layers the hub like the optical assembly in reference 10 and uses the quieter controls of the mixer in reference 13.
+
+When a group is pressed, its rim sector moves inward. Its letters travel from the group label into fixed slices in the hub. The slices accept the drag immediately, including during the transition. The selected character appears on the text plate above the thumb. Release returns the four keys and briefly highlights the field where the character landed.
 
 The preview includes both appearances and a nominal 55 mm display inside a 65 mm housing. Browser zoom and display scaling affect physical size. On the Disc, check whether the right thumb can reach the far slice of a four-character group without shifting grip and whether the text preview stays visible. Try a short artist prefix, a correction inside a playlist name and a disposable mixed-case password with punctuation.

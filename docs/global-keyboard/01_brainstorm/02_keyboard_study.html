@@ -6,30 +6,56 @@
 <title>DialOS · Thumb keyboard</title>
 <style>
 * { box-sizing: border-box }
-body { margin:0; color:#e6e9eb; background:#191c20; font:16px/1.5 "Instrument Sans",system-ui,sans-serif }
-main { min-height:100svh; max-width:1060px; margin:auto; padding:clamp(22px,5vw,70px); display:grid; align-content:center }
-header { display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #444950; padding-bottom:14px }
-header strong { letter-spacing:.03em } header span { font:12px ui-monospace,monospace; color:#bec5cc }
-article { display:grid; grid-template-columns:1fr 1.2fr; align-items:center; gap:6%; padding-block:44px }
-h1 { font-weight:570; font-size:clamp(40px,5vw,67px); letter-spacing:-.065em; line-height:.98; margin:0 0 24px }
-p { max-width:34ch; color:#b9c0c7 } aside { display:flex; flex-wrap:wrap; gap:8px; margin-top:30px }
-button { font:inherit; font-size:14px; border:1px solid #59616b; border-radius:5px; background:#202429; color:#eee; padding:8px 12px; cursor:pointer }
-button[aria-pressed=true] { background:#dde1e5; color:#15171a }
-.mount { min-height:230px; display:grid; place-items:center }
-.case { width:min(100%,440px); aspect-ratio:1; display:grid; place-items:center; border-radius:14%; background:linear-gradient(145deg,#464b52,#282c31 48%,#373c42); box-shadow:inset 0 1px 2px #9a9da1,inset 0 -3px 4px #111,0 18px 36px #0006 }
+body { margin:0; color:#d9dde0; background:#16181b; font:15px/1.45 system-ui,sans-serif }
+main { max-width:680px; margin:auto; padding:18px 20px 30px }
+header { display:flex; align-items:baseline; justify-content:space-between; border-bottom:1px solid #42454a; padding-bottom:9px }
+header strong { font-size:20px; letter-spacing:-.07em } header span { color:#b4b9be }
+article { display:flex; flex-direction:column-reverse; align-items:center; gap:14px }
+section { text-align:center } h1 { margin:0; font-size:21px; letter-spacing:-.035em }
+p { margin:5px auto 12px; max-width:45ch; color:#b9bec5 }
+aside { display:flex; justify-content:center; gap:8px }
+button { background:#25282c; border:1px solid #555b62; border-radius:4px; color:#eee; padding:7px 12px; cursor:pointer }
+button[aria-pressed=true] { background:#dddfe2; color:#16181b }
+.mount { width:100%; display:grid; place-items:center; padding-top:clamp(16px,4vh,38px) }
+.case { width:min(100%,510px,65vh); aspect-ratio:1; display:grid; place-items:center }
 .case.physical { width:min(65mm,100%) }
-.face { width:84.615%; aspect-ratio:1; border-radius:50%; position:relative; background:var(--ground); box-shadow:0 0 0 3px #161719,0 0 0 4px #676b70; container-type:inline-size; overflow:hidden;
---ground:#060709; --plate:#222730; --rim:#505967; --tile:#15191f; --ink:#f5f6f8; --muted:#a7afbc; --signal:#c0fe05; --on:#101509 }
-.face.light { --ground:#e6e8eb; --plate:#c5cad1; --tile:#d6d9df; --rim:#858d97; --ink:#2e3238; --muted:#535b66; --signal:#e85a24; --on:#1a1412 }
-svg { width:100%;height:100%;display:block;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none }
-svg text { pointer-events:none; fill:var(--ink);font-weight:620 }
-.key { cursor:pointer } .key path { fill:var(--plate); stroke:var(--rim); stroke-width:.8 }
-.tile path { fill:var(--tile) } .key.active path { fill:var(--signal);stroke:var(--signal) } .key.active text { fill:var(--on) }
-.field { position:absolute;top:9%;left:24%;width:52%;border-bottom:1px solid var(--rim);display:flex;align-items:center }
-input { background:transparent;color:var(--ink);font:550 7cqw/1.3 system-ui;width:100%;border:0;outline:0;text-align:center;caret-color:var(--signal);padding:0 }
-input::placeholder { color:var(--muted);font-weight:400;font-size:5cqw } .field:focus-within { border-color:var(--signal) }
-output { display:block;position:absolute;top:20%;left:30%;width:40%; text-align:center;color:var(--ink);font:650 6cqw/1 system-ui;pointer-events:none }
-@media(max-width:680px){ article{grid-template-columns:1fr;gap:25px;padding-block:25px} h1{font-size:38px;margin-bottom:10px} p{max-width:none;margin:0} aside{margin-top:14px}.case{max-width:400px} }
+.face { width:94%; aspect-ratio:1; border-radius:50%; position:relative; isolation:isolate; overflow:hidden;
+ box-shadow:0 0 0 2px #08090a,0 0 0 3px #56595c,0 12px 20px #0004; container-type:inline-size;
+ --bed:#13171a; --edge:#697074; --groove:#c6cdd1; --letter:#f4f5ee; --surface:#353c40; --facet:#171c20;
+ --metal:#737a7d; --lip:#a8afb0; --tile-ink:#eff2ee; --signal:#c0fe05; --on:#111710; --paper:#dfe2d9; --print:#161b19 }
+.physical .face { width:84.615% }
+.face.light { --bed:#bfc3c1; --edge:#5d6361; --groove:#343a39; --letter:#191e1c; --surface:#e7e9e6;
+ --facet:#bdc2c1; --metal:#acb1ad; --lip:#f8faf6; --tile-ink:#1c211e; --signal:#e85a24; --on:#161813; --paper:#f4f4ea }
+svg { width:100%; height:100%; display:block; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none }
+svg text { pointer-events:none; font-family:"Helvetica Neue",Arial,sans-serif; fill:var(--letter) }
+.key { cursor:pointer }
+.group path { fill:transparent }
+.group text { font-weight:650; letter-spacing:-.035em }
+.group.active path { fill:var(--signal) }
+.group.active text,.character.active text { fill:var(--on) }
+.choosing .group:not(.active) text { opacity:.53 }
+.tile path { fill:url(#keycap); stroke:var(--metal); stroke-width:.8 }
+.tile text { fill:var(--tile-ink); font-weight:550 }
+.tile.active path,.character.active path { fill:var(--signal) }
+.tile .mark { fill:none;stroke:var(--tile-ink);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none }
+.tile.active .mark { fill:none;stroke:var(--on) }
+.tile.active text { fill:var(--on) }
+.character path { fill:var(--facet); stroke:var(--metal); stroke-width:.8 }
+.character text { fill:var(--tile-ink); font-weight:650 }
+.field { position:absolute; top:7%; left:25%; width:50%; height:13%; display:flex; align-items:center }
+input { background:transparent; color:var(--print); font:650 8.4cqw/1 "Helvetica Neue",Arial,sans-serif; letter-spacing:-.045em;
+ width:100%; border:0; outline:0; caret-color:var(--print); padding:0; text-align:center }
+input::placeholder { color:#50564e; font-weight:450; font-size:5.4cqw; letter-spacing:-.02em }
+output { position:absolute; top:18%; left:43%; width:14%; text-align:center; color:var(--on); background:var(--signal);
+ font:700 5.4cqw/1.15 system-ui; pointer-events:none; border-radius:1px }
+output:empty { display:none }
+@keyframes group-to-hub { from { transform:translate(var(--travel-x),var(--travel-y)) scale(.66) } to { transform:translate(0,0) scale(1) } }
+.character text { transform-box:fill-box; transform-origin:center; animation:group-to-hub 165ms cubic-bezier(.22,.75,.22,1) both }
+@keyframes seat { from { opacity:.15 } to { opacity:1 } }
+.character path { animation:seat 160ms ease-out }
+@keyframes confirm { from { background:var(--signal) } to { background:transparent } }
+.field.committed { animation:confirm 210ms ease-out }
+@media(prefers-reduced-motion:reduce) { *,*::before { animation-duration:.01ms!important } }
 </style>
 </head>
 <body>
@@ -40,7 +66,31 @@ output { display:block;position:absolute;top:20%;left:30%;width:40%; text-align:
 <aside aria-label="Preview settings"><button id="appearance" aria-pressed="false">Light Mode</button><button id="scale" aria-pressed="false">55 mm view</button></aside>
 </section>
 <div class="mount"><div class="case"><div class="face">
-<svg viewBox="0 0 360 360" aria-label="Touch keyboard with eight character groups and four center tiles"></svg>
+<svg viewBox="0 0 360 360" aria-label="Touch keyboard with eight character groups and four center tiles">
+<defs>
+  <linearGradient id="keycap" x2=".32" y2="1" gradientUnits="objectBoundingBox">
+    <stop stop-color="var(--surface)"/><stop offset="1" stop-color="var(--facet)"/>
+  </linearGradient>
+  <linearGradient id="brushed" x1="0%" y1="100%" x2="100%" y2="0%">
+    <stop stop-color="var(--facet)"/><stop offset=".28" stop-color="var(--lip)"/><stop offset=".48" stop-color="var(--metal)"/>
+    <stop offset=".69" stop-color="var(--facet)"/><stop offset="1" stop-color="var(--lip)"/>
+  </linearGradient>
+  <linearGradient id="reflection" x1="0%" y1="100%" x2="100%" y2="0%">
+    <stop stop-color="#000" stop-opacity="0"/><stop offset=".27" stop-color="#eee" stop-opacity=".13"/>
+    <stop offset=".42" stop-color="#fff" stop-opacity="0"/><stop offset=".78" stop-color="#fff" stop-opacity=".02"/>
+    <stop offset=".83" stop-color="#fff" stop-opacity=".14"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+  </linearGradient>
+</defs>
+<circle cx="180" cy="180" r="180" fill="var(--bed)"/>
+<circle cx="180" cy="180" r="174" fill="url(#reflection)" stroke="var(--edge)" stroke-width=".7"/>
+<g id="pressing" aria-hidden="true"></g>
+<!-- The opening in the index ring carries the text, above the working hub. -->
+<path d="M44 0H316V46L281 79H79L44 46Z" fill="var(--paper)"/>
+<path d="M79 80H281" stroke="var(--edge)" stroke-width="2"/>
+<circle cx="180" cy="180" r="88" fill="url(#brushed)"/>
+<circle cx="180" cy="180" r="85" fill="var(--bed)" stroke="var(--edge)" stroke-width=".8"/>
+<g id="keys"></g>
+</svg>
 <div class="field"><input id="entry" aria-label="Keyboard text" placeholder="Type here" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
 <output id="preview" aria-label="Character under thumb"></output>
 </div></div></div>
@@ -49,6 +99,7 @@ output { display:block;position:absolute;top:20%;left:30%;width:40%; text-align:
 <script>
 'use strict';
 const dial = document.querySelector('svg');
+const keys = document.querySelector('#keys');
 const entry = document.querySelector('#entry');
 const preview = document.querySelector('#preview');
 const alphabet = ['abc','def','ghi','jkl','mno','pqrs','tuv','wxyz'];
@@ -82,37 +133,48 @@ function element(tag, attributes, parent) {
     return node;
 }
 function key(kind, index, shape, caption, position, size, active) {
-    const button = element('g', {class:'key '+kind+(active?' active':''), 'data-kind':kind,'data-index':index}, dial);
+    const button = element('g', {class:'key '+kind+(active?' active':''), 'data-kind':kind,'data-index':index}, keys);
     element('path',{d:shape},button);
     element('text',{x:position[0],y:position[1],'font-size':size,'text-anchor':'middle','dominant-baseline':'central'},button).textContent=caption;
+    return button;
 }
 function draw() {
-    dial.replaceChildren();
+    keys.replaceChildren();
     const page = groups();
     const choosing = gesture?.kind === 'group';
+    dial.classList.toggle('choosing', choosing);
     page.forEach((group,index) => {
         const angle = 215 - index * 250 / 7;
         const pressed = choosing && gesture.index === index;
-        key('group',index,segment(pressed?106:110,pressed?170:174,angle-16.7,angle+16.7),
-            group,polar(pressed?138:142,angle),group.length===4?15:18,pressed);
+        key('group',index,segment(pressed?98:103,pressed?158:172,angle-16.7,angle+16.7),
+            group,polar(pressed?128:137,angle),group.length===4?15:18,pressed);
     });
     if (choosing) {
         const characters = page[gesture.index];
         const anglePerKey = 360 / characters.length;
         Array.from(characters).forEach((character,index) => {
             const start = -90 + index * anglePerKey;
-            key('character',index,segment(5,chooserRadius,start+1.2,start+anglePerKey-1.2),
-                character,polar(48,start+anglePerKey/2),32,index===gesture.character);
+            const destination = polar(48,start+anglePerKey/2);
+            const origin = polar(128,215-gesture.index*250/7);
+            const slice = key('character',index,segment(5,chooserRadius,start+1.2,start+anglePerKey-1.2),
+                character,destination,32,index===gesture.character);
+            slice.style.setProperty('--travel-x',(origin[0]-destination[0]+(index-(characters.length-1)/2)*9)+'px');
+            slice.style.setProperty('--travel-y',(origin[1]-destination[1])+'px');
         });
     } else {
         const captions = [letters?'123':'abc', letters?'Shift':(punctuation?'123':'#+='),
             'Space','Delete'];
-        const angles = [225,315,135,45];
+        const positions = [[145,150],[215,150],[145,210],[215,210]];
         tileNames.forEach((name,index) => {
-            const angle = angles[index];
-            key('tile',index,segment(3,chooserRadius,angle-44,angle+44),captions[index],
-                polar(47,angle),15,(name==='shift' && (letters?capitals:punctuation)) ||
+            const [horizontal, vertical] = positions[index];
+            const outline = 'M'+(horizontal-29)+' '+(vertical-24)+'h53l6 6v42h-53l-6-6Z';
+            const tile=key('tile',index,outline,captions[index],[horizontal,vertical+10],13,
+                (name==='shift' && (letters?capitals:punctuation)) ||
                 (gesture?.kind==='tile' && gesture.index===index));
+            const marks = ['M-9 -3h17l-3 -3M9 3H-8l3 3',
+                'M-9 1l9-9 9 9H4v6h-8V1Z', 'M-10 -3v6h20v-6',
+                'M-11 0l5-6H9v12H-6ZM-2 -3l6 6m0-6l-6 6'];
+            element('path',{d:marks[index],class:'mark',transform:'translate('+horizontal+' '+(vertical-7)+')'},tile);
         });
     }
     preview.textContent = choosing && gesture.character!==null ? page[gesture.index][gesture.character] : '';
@@ -130,6 +192,10 @@ function selectionAt(event) {
     return Math.floor(clockwise * groups()[gesture.index].length/360);
 }
 function insert(character) {
+    const field=entry.parentElement;
+    field.classList.remove('committed');
+    void field.offsetWidth;
+    field.classList.add('committed');
     entry.setRangeText(character,entry.selectionStart,entry.selectionEnd,'end');
     entry.dispatchEvent(new Event('input',{bubbles:true}));
     entry.scrollLeft = entry.selectionEnd===entry.value.length ? entry.scrollWidth : entry.scrollLeft;
@@ -160,7 +226,11 @@ dial.addEventListener('pointerdown',event=>{
 dial.addEventListener('pointermove',event=>{
     if (gesture?.pointer!==event.pointerId || gesture.kind!=='group') return;
     const character=selectionAt(event);
-    if (character!==gesture.character) { gesture.character=character; draw(); }
+    if (character!==gesture.character) {
+        gesture.character=character;
+        keys.querySelectorAll('.character').forEach((slice,index)=>slice.classList.toggle('active',index===character));
+        preview.textContent=character===null ? '' : groups()[gesture.index][character];
+    }
 });
 dial.addEventListener('pointerup',event=>{
     if (gesture?.pointer!==event.pointerId) return;
@@ -183,6 +253,17 @@ function toggle(button, surface, appearance) {
 }
 toggle(document.querySelector('#appearance'),document.querySelector('.face'),'light');
 toggle(document.querySelector('#scale'),document.querySelector('.case'),'physical');
+// Fine circular tracks share the platter's center. Short rim marks register the eight group boundaries.
+const pressing = document.querySelector('#pressing');
+for (const radius of [97,99,104,109,155,158,161,164,167,170]) {
+    element('circle',{cx:center,cy:center,r:radius,fill:'none',stroke:'var(--groove)','stroke-opacity':.18,'stroke-width':.6},pressing);
+}
+for (let boundary=0; boundary<=alphabet.length; boundary++) {
+    const angle=215+(0.5-boundary)*250/7;
+    const inner=polar(151,angle);
+    const outer=polar(169,angle);
+    element('path',{d:'M'+inner+'L'+outer,stroke:'var(--letter)','stroke-width':1.6,opacity:.76},pressing);
+}
 draw();
 </script>
 </body>
