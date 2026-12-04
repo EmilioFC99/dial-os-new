@@ -25,7 +25,8 @@ bool render_is_inside_bezel_circle(int32_t logical_x, int32_t logical_y);
 bool render_is_inside_safe_circle(int32_t logical_x, int32_t logical_y);
 
 void render_draw_boot_iso_background(const struct framebuffer_surface *surface, float elapsed_seconds,
-                                     float reveal_ratio, const struct appearance_palette *palette);
+                                     float reveal_ratio, bool include_monoliths,
+                                     const struct appearance_palette *palette);
 void render_draw_boot_frame(const struct framebuffer_surface *surface,
                             const struct boot_render_snapshot *snapshot,
                             enum appearance_mode mode);

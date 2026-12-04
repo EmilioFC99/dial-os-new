@@ -224,7 +224,7 @@ static void draw_iso_box(const struct framebuffer_surface *surface, float u_orig
 }
 
 void render_draw_boot_iso_background(const struct framebuffer_surface *surface, float elapsed_seconds,
-                                     float reveal_ratio,
+                                     float reveal_ratio, bool include_monoliths,
                                      const struct appearance_palette *palette) {
     if (!surface_is_valid(surface) || palette == NULL) {
         return;
@@ -282,6 +282,10 @@ void render_draw_boot_iso_background(const struct framebuffer_surface *surface, 
                                               mark_color, mark_alpha);
             }
         }
+    }
+
+    if (!include_monoliths) {
+        return;
     }
 
     /* Peripheral breathing stepped isometric stacks outside r=112 inner stage */
@@ -503,7 +507,7 @@ static void render_act_wake_matrix(const struct framebuffer_surface *surface, fl
                                    float elapsed_seconds,
                                    const struct appearance_palette *palette) {
     float bg_reveal = render_normalize_range(act_progress, 0.58f, 1.0f);
-    render_draw_boot_iso_background(surface, elapsed_seconds, bg_reveal, palette);
+    render_draw_boot_iso_background(surface, elapsed_seconds, bg_reveal, true, palette);
 
     /* Laser slit + opposing telemetry_cyan aperture hairlines + ignition ripple */
     if (act_progress < 0.28f) {
@@ -651,36 +655,38 @@ static void render_act_buffer_sweep(const struct framebuffer_surface *surface,
     float exit_ease = render_ease_in_out_cubic(exit_progress);
     float exit_alpha = 1.0f - render_normalize_range(exit_progress, 0.55f, 1.0f);
 
-    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, palette);
+    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, true, palette);
 
-    /* Ordered-Dither Caliper Ring (r = 154 px, 48 segments) */
+    /* Single-pass Ordered-Dither Caliper Ring (r = 154 px, 48 segments) */
     uint32_t filled_segment_count = (uint32_t)lroundf(clamped_sweep * (float)RIM_SEGMENT_COUNT);
     uint32_t dither_tick = (uint32_t)floorf(elapsed_seconds * 12.0f);
-    float step_radians = FULL_CIRCLE_RADIANS / (float)RIM_SEGMENT_COUNT;
     bool dither_active = (exit_progress <= 0.001f && clamped_sweep < 0.99f);
 
-    for (uint32_t seg = 0u; seg < RIM_SEGMENT_COUNT; seg++) {
-        float angle_start = TOP_ANGLE_RADIANS + (float)seg * step_radians;
-        float angle_end = angle_start + step_radians * 0.68f;
-        bool is_lit = (seg < filled_segment_count);
-        bool is_lead = (filled_segment_count > 0u && seg == (filled_segment_count - 1u));
-        bool in_dither_zone =
-            dither_active && (seg >= filled_segment_count) && (seg < filled_segment_count + 5u);
-
-        uint32_t seg_color = palette->hairline;
-        float seg_width = 2.2f;
-        if (is_lit) {
-            seg_color = is_lead ? palette->signal_highlight
-                                : (((seg & 1u) == 0u) ? palette->ink_primary : palette->ink_secondary);
-            seg_width = is_lead ? 7.5f : 5.5f;
-        } else if (in_dither_zone && (((seg + dither_tick) & 1u) == 0u)) {
-            seg_color = palette->telemetry_cyan;
-            seg_width = 4.0f;
-        }
-        render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 154.0f,
-                           seg_width, angle_start, angle_end, seg_color,
-                           is_lit ? 1.0f : 0.90f);
-    }
+    struct segmented_ring_params rim_params = {
+        .center_x = (float)SCREEN_CENTER_X,
+        .center_y = (float)SCREEN_CENTER_Y,
+        .radius = 154.0f,
+        .start_angle_offset = TOP_ANGLE_RADIANS,
+        .duty_ratio = 0.68f,
+        .segment_count = RIM_SEGMENT_COUNT,
+        .filled_count = filled_segment_count,
+        .major_stride = 0u,
+        .alternating_colors = true,
+        .filled_width = 5.5f,
+        .leading_width = 7.5f,
+        .unfilled_width = 2.2f,
+        .highlight_color = palette->signal_highlight,
+        .primary_color = palette->ink_primary,
+        .secondary_color = palette->ink_secondary,
+        .unfilled_color = palette->hairline,
+        .filled_alpha = 1.0f,
+        .unfilled_alpha = 0.90f,
+        .dither_count = dither_active ? 5u : 0u,
+        .dither_phase = dither_tick,
+        .dither_color = palette->telemetry_cyan,
+        .dither_width = 4.0f,
+    };
+    render_draw_segmented_ring_aa(surface, &rim_params);
 
     /* Top safe-chord tabular percentage readout (Y = 50) */
     float pct_alpha = 1.0f - exit_progress;
@@ -751,7 +757,7 @@ static void render_act_signal_lock(const struct framebuffer_surface *surface, fl
     float lock_settle = render_ease_out_expo(render_normalize_range(act_progress, 0.08f, 0.55f));
     float handoff_ease = render_ease_in_out_cubic(handoff_progress);
 
-    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, palette);
+    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, true, palette);
 
     /* Early subtle Home perspective floor hint during late Z-Portal (handoff 0.72..1.0) */
     if (handoff_progress > 0.72f) {
@@ -995,7 +1001,7 @@ static void render_warning_scenario(const struct framebuffer_surface *surface,
             ? snapshot->warning_elapsed_seconds
             : 0.0f;
 
-    render_draw_boot_iso_background(surface, elapsed_seconds, 0.5f, palette);
+    render_draw_boot_iso_background(surface, elapsed_seconds, 0.5f, true, palette);
 
     struct segmented_ring_params warning_ring = {
         .center_x = (float)SCREEN_CENTER_X,

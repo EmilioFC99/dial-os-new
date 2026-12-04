@@ -1231,7 +1231,8 @@ void render_draw_home_with_library_frame(const struct framebuffer_surface *surfa
     if (snapshot->active_screen == ACTIVE_SCREEN_HOME && snapshot->entry_progress < 0.48f) {
         float bg_fade = 1.0f - render_ease_out_cubic(
                                    render_normalize_range(snapshot->entry_progress, 0.0f, 0.46f));
-        render_draw_boot_iso_background(surface, snapshot->elapsed_seconds, bg_fade, palette);
+        render_draw_boot_iso_background(surface, snapshot->elapsed_seconds, bg_fade, false,
+                                        palette);
     }
 
     if (snapshot->active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {

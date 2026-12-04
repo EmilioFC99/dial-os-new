@@ -1340,6 +1340,40 @@ static void test_boot_redesign_visual_invariants(void) {
         render_draw_boot_frame(&surface, &buffer_active, mode);
         assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
 
+        /* Single-pass ordered-dither segmented ring renders leading highlight and dither cyan */
+        render_fill_canvas(&surface, canvas);
+        struct segmented_ring_params dither_ring = {
+            .center_x = (float)SCREEN_CENTER_X,
+            .center_y = (float)SCREEN_CENTER_Y,
+            .radius = 154.0f,
+            .start_angle_offset = TOP_ANGLE_RADIANS,
+            .duty_ratio = 0.68f,
+            .segment_count = 48u,
+            .filled_count = 24u,
+            .major_stride = 0u,
+            .alternating_colors = true,
+            .filled_width = 5.5f,
+            .leading_width = 7.5f,
+            .unfilled_width = 2.2f,
+            .highlight_color = palette->signal_highlight,
+            .primary_color = palette->ink_primary,
+            .secondary_color = palette->ink_secondary,
+            .unfilled_color = palette->hairline,
+            .filled_alpha = 1.0f,
+            .unfilled_alpha = 0.90f,
+            .dither_count = 5u,
+            .dither_phase = 0u,
+            .dither_color = palette->telemetry_cyan,
+            .dither_width = 4.0f,
+        };
+        render_draw_segmented_ring_aa(&surface, &dither_ring);
+        uint32_t lead_px =
+            pixels[render_map_coordinate_180(333u) * stride_pixels + render_map_coordinate_180(193u)];
+        uint32_t dither_px =
+            pixels[render_map_coordinate_180(334u) * stride_pixels + render_map_coordinate_180(173u)];
+        TEST_ASSERT_EQ_U32(palette->signal_highlight, lead_px);
+        TEST_ASSERT_TRUE(dither_px != canvas && dither_px != palette->hairline);
+
         struct boot_render_snapshot buffer_implode = {
             .phase = BOOT_PHASE_BUFFER,
             .act_progress = 1.0f,
