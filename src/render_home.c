@@ -1228,6 +1228,13 @@ void render_draw_home_with_library_frame(const struct framebuffer_surface *surfa
     bool is_dark = (snapshot->appearance_mode == APPEARANCE_MODE_DARK);
     render_fill_canvas(surface, palette->canvas);
 
+    if (snapshot->active_screen == ACTIVE_SCREEN_HOME && snapshot->entry_progress < 0.48f) {
+        float bg_fade = 1.0f - render_ease_out_cubic(
+                                   render_normalize_range(snapshot->entry_progress, 0.0f, 0.46f));
+        render_draw_boot_iso_background(surface, snapshot->elapsed_seconds, bg_fade, false,
+                                        palette);
+    }
+
     if (snapshot->active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
         draw_now_playing_shell(surface, snapshot, palette, is_dark);
         draw_back_swipe_bezel_arc(surface, snapshot->back_swipe_progress, palette);

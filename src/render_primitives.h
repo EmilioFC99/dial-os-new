@@ -71,9 +71,14 @@ struct segmented_ring_params {
     float unfilled_width;
     uint32_t highlight_color;
     uint32_t primary_color;
+    uint32_t secondary_color;
     uint32_t unfilled_color;
     float filled_alpha;
     float unfilled_alpha;
+    uint32_t dither_count;
+    uint32_t dither_phase;
+    uint32_t dither_color;
+    float dither_width;
 };
 
 float render_clamp_f32(float value, float minimum, float maximum);

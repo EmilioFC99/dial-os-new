@@ -347,6 +347,9 @@ void render_draw_segmented_ring_aa(const struct framebuffer_surface *surface,
     if (params->unfilled_width > max_width) {
         max_width = params->unfilled_width;
     }
+    if (params->dither_width > max_width) {
+        max_width = params->dither_width;
+    }
     if (max_width <= 0.0f) {
         return;
     }
@@ -412,12 +415,27 @@ void render_draw_segmented_ring_aa(const struct framebuffer_surface *surface,
                             (params->filled_count > 0u && segment_index == params->filled_count - 1u);
                         seg_width = is_leading ? params->leading_width : params->filled_width;
                         if (params->alternating_colors) {
-                            seg_color = ((segment_index % 2u) == 0u) ? params->highlight_color
-                                                                     : params->primary_color;
+                            if (params->secondary_color != 0u) {
+                                seg_color = is_leading
+                                                ? params->highlight_color
+                                                : (((segment_index & 1u) == 0u)
+                                                       ? params->primary_color
+                                                       : params->secondary_color);
+                            } else {
+                                seg_color = ((segment_index % 2u) == 0u) ? params->highlight_color
+                                                                         : params->primary_color;
+                            }
                         } else {
                             seg_color = params->highlight_color;
                         }
                         seg_alpha = params->filled_alpha;
+                    } else if (params->dither_count > 0u &&
+                               segment_index >= params->filled_count &&
+                               segment_index < params->filled_count + params->dither_count &&
+                               (((segment_index + params->dither_phase) & 1u) == 0u)) {
+                        seg_width = params->dither_width;
+                        seg_color = params->dither_color;
+                        seg_alpha = params->unfilled_alpha;
                     } else {
                         seg_width = params->unfilled_width;
                         seg_color = params->unfilled_color;

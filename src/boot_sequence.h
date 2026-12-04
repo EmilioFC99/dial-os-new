@@ -36,6 +36,14 @@ struct boot_controller {
     bool cover_precache_active;
     uint32_t cover_precache_done;
     uint32_t cover_precache_total;
+    bool warning_retry_pressed;
+    bool retry_ripple_active;
+    float retry_ripple_elapsed_seconds;
+    float retry_ripple_center_x;
+    float retry_ripple_center_y;
+    bool telemetry_ripple_active;
+    float telemetry_ripple_elapsed_seconds;
+    char last_buffer_status_label[48];
     char dynamic_status_label[48];
     char dynamic_summary_line[64];
 };
@@ -48,6 +56,13 @@ struct boot_render_snapshot {
     float elapsed_seconds;
     float warning_elapsed_seconds;
     float sweep_progress;
+    bool warning_retry_pressed;
+    bool retry_ripple_active;
+    float retry_ripple_progress;
+    float retry_ripple_center_x;
+    float retry_ripple_center_y;
+    bool telemetry_ripple_active;
+    float telemetry_ripple_progress;
     const char *status_label;
     const char *summary_line;
     bool completed;
@@ -58,6 +73,9 @@ void boot_controller_initialize(struct boot_controller *controller);
 void boot_controller_step(struct boot_controller *controller, float delta_seconds);
 void boot_controller_mark_audio_ready(struct boot_controller *controller, bool sd_mounted);
 void boot_controller_retry_from_warning(struct boot_controller *controller);
+void boot_controller_set_warning_retry_pressed(struct boot_controller *controller, bool pressed);
+void boot_controller_trigger_retry_ripple(struct boot_controller *controller, float center_x,
+                                          float center_y);
 void boot_controller_update_sd_mounted(struct boot_controller *controller, bool sd_mounted);
 void boot_controller_update_library_scan(struct boot_controller *controller, uint32_t scan_phase,
                                          uint32_t discovered_files, uint32_t scanned_files,

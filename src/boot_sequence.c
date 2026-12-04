@@ -21,6 +21,23 @@ static float clamp_f32(float value, float minimum, float maximum) {
     return value;
 }
 
+static void format_comma_u32(uint32_t value, char *output_text, size_t capacity) {
+    if (output_text == NULL || capacity == 0u) {
+        return;
+    }
+    char digits[16];
+    snprintf(digits, sizeof(digits), "%u", (unsigned)value);
+    size_t digit_count = strlen(digits);
+    size_t write_index = 0u;
+    for (size_t index = 0u; index < digit_count && write_index + 1u < capacity; index++) {
+        if (index > 0u && ((digit_count - index) % 3u) == 0u && write_index + 2u < capacity) {
+            output_text[write_index++] = ',';
+        }
+        output_text[write_index++] = digits[index];
+    }
+    output_text[write_index] = '\0';
+}
+
 static void update_buffer_sweep_progress(struct boot_controller *controller, float delta_seconds) {
     float buffer_time_ratio =
         clamp_f32(controller->buffer_elapsed_seconds / BOOT_BUFFER_MIN_DURATION_SECONDS, 0.0f, 1.0f);
@@ -168,11 +185,15 @@ static void advance_handoff_phase(struct boot_controller *controller, float rema
 }
 
 static const char *resolve_buffer_status_label(struct boot_controller *controller) {
+    char count_primary[20];
+    char count_secondary[20];
+
     if (controller->cover_precache_active &&
         controller->sweep_progress >= BOOT_BUFFER_WAIT_BAND_START) {
+        format_comma_u32(controller->cover_precache_done, count_primary, sizeof(count_primary));
+        format_comma_u32(controller->cover_precache_total, count_secondary, sizeof(count_secondary));
         snprintf(controller->dynamic_status_label, sizeof(controller->dynamic_status_label),
-                 "COVERS // %u / %u", (unsigned)controller->cover_precache_done,
-                 (unsigned)controller->cover_precache_total);
+                 "COVERS // %s / %s", count_primary, count_secondary);
         return controller->dynamic_status_label;
     }
     if (controller->has_library_scan_state) {
@@ -184,16 +205,21 @@ static const char *resolve_buffer_status_label(struct boot_controller *controlle
                 return "SCAN // DISCOVERING";
             }
             if (controller->library_scan_phase == 2u) {
+                format_comma_u32(controller->library_scanned_files, count_primary,
+                                 sizeof(count_primary));
+                format_comma_u32(controller->library_discovered_files, count_secondary,
+                                 sizeof(count_secondary));
                 snprintf(controller->dynamic_status_label,
-                         sizeof(controller->dynamic_status_label), "SCAN // %u / %u",
-                         (unsigned)controller->library_scanned_files,
-                         (unsigned)controller->library_discovered_files);
+                         sizeof(controller->dynamic_status_label), "SCAN // %s / %s", count_primary,
+                         count_secondary);
                 return controller->dynamic_status_label;
             }
             if (controller->library_scan_phase == 3u) {
+                format_comma_u32(controller->library_album_count, count_primary,
+                                 sizeof(count_primary));
                 snprintf(controller->dynamic_status_label,
-                         sizeof(controller->dynamic_status_label), "INDEX // %u ALBUMS",
-                         (unsigned)controller->library_album_count);
+                         sizeof(controller->dynamic_status_label), "INDEX // %s ALBUMS",
+                         count_primary);
                 return controller->dynamic_status_label;
             }
         }
@@ -203,15 +229,19 @@ static const char *resolve_buffer_status_label(struct boot_controller *controlle
                 return "LOCK // SYSTEM READY";
             }
             if (controller->sweep_progress >= 0.85f) {
+                format_comma_u32(controller->library_album_count, count_primary,
+                                 sizeof(count_primary));
                 snprintf(controller->dynamic_status_label,
-                         sizeof(controller->dynamic_status_label), "INDEX // %u ALBUMS",
-                         (unsigned)controller->library_album_count);
+                         sizeof(controller->dynamic_status_label), "INDEX // %s ALBUMS",
+                         count_primary);
                 return controller->dynamic_status_label;
             }
             if (controller->sweep_progress >= BOOT_BUFFER_WAIT_BAND_START) {
+                format_comma_u32(controller->library_track_count, count_primary,
+                                 sizeof(count_primary));
                 snprintf(controller->dynamic_status_label,
-                         sizeof(controller->dynamic_status_label), "SCAN // %u TRACKS",
-                         (unsigned)controller->library_track_count);
+                         sizeof(controller->dynamic_status_label), "SCAN // %s TRACKS",
+                         count_primary);
                 return controller->dynamic_status_label;
             }
         }
@@ -247,6 +277,24 @@ void boot_controller_initialize(struct boot_controller *controller) {
     controller->phase_before_warning = BOOT_PHASE_WAKE;
 }
 
+static void advance_boot_ripples(struct boot_controller *controller, float delta_seconds) {
+    if (controller->retry_ripple_active) {
+        controller->retry_ripple_elapsed_seconds += delta_seconds;
+        if (controller->retry_ripple_elapsed_seconds >= BOOT_RETRY_RIPPLE_DURATION_SECONDS) {
+            controller->retry_ripple_active = false;
+            controller->retry_ripple_elapsed_seconds = 0.0f;
+        }
+    }
+    if (controller->telemetry_ripple_active) {
+        controller->telemetry_ripple_elapsed_seconds += delta_seconds;
+        if (controller->telemetry_ripple_elapsed_seconds >=
+            BOOT_TELEMETRY_RIPPLE_DURATION_SECONDS) {
+            controller->telemetry_ripple_active = false;
+            controller->telemetry_ripple_elapsed_seconds = 0.0f;
+        }
+    }
+}
+
 void boot_controller_step(struct boot_controller *controller, float delta_seconds) {
     if (controller == NULL || !isfinite(delta_seconds) || delta_seconds <= 0.0f ||
         controller->phase == BOOT_PHASE_COMPLETED) {
@@ -254,6 +302,7 @@ void boot_controller_step(struct boot_controller *controller, float delta_second
     }
 
     controller->total_elapsed_seconds += delta_seconds;
+    advance_boot_ripples(controller, delta_seconds);
 
     if (controller->phase == BOOT_PHASE_WARNING) {
         controller->warning_elapsed_seconds += delta_seconds;
@@ -270,6 +319,17 @@ void boot_controller_step(struct boot_controller *controller, float delta_second
         float next_delta = 0.0f;
         if (!advance_buffer_phase(controller, remaining_delta, &next_delta)) {
             return;
+        }
+        const char *current_label = resolve_buffer_status_label(controller);
+        if (current_label != NULL &&
+            strncmp(controller->last_buffer_status_label, current_label,
+                    sizeof(controller->last_buffer_status_label)) != 0) {
+            if (controller->last_buffer_status_label[0] != '\0') {
+                controller->telemetry_ripple_active = true;
+                controller->telemetry_ripple_elapsed_seconds = 0.0f;
+            }
+            snprintf(controller->last_buffer_status_label,
+                     sizeof(controller->last_buffer_status_label), "%s", current_label);
         }
         remaining_delta = next_delta;
     }
@@ -289,6 +349,7 @@ void boot_controller_mark_audio_ready(struct boot_controller *controller, bool s
     }
     controller->audio_ready = true;
     controller->sd_mounted = sd_mounted;
+    controller->warning_retry_pressed = false;
 
     if (controller->phase == BOOT_PHASE_WARNING) {
         controller->phase =
@@ -307,10 +368,29 @@ void boot_controller_retry_from_warning(struct boot_controller *controller) {
     }
     controller->phase = BOOT_PHASE_BUFFER;
     controller->warning_elapsed_seconds = 0.0f;
+    controller->warning_retry_pressed = false;
     controller->stall_timer_seconds = BOOT_WAKE_DURATION_SECONDS;
     if (controller->sweep_progress > BOOT_SWEEP_HOLD_CAP_BEFORE_READY) {
         controller->sweep_progress = BOOT_SWEEP_HOLD_CAP_BEFORE_READY;
     }
+}
+
+void boot_controller_set_warning_retry_pressed(struct boot_controller *controller, bool pressed) {
+    if (controller == NULL) {
+        return;
+    }
+    controller->warning_retry_pressed = pressed;
+}
+
+void boot_controller_trigger_retry_ripple(struct boot_controller *controller, float center_x,
+                                          float center_y) {
+    if (controller == NULL) {
+        return;
+    }
+    controller->retry_ripple_active = true;
+    controller->retry_ripple_elapsed_seconds = 0.0f;
+    controller->retry_ripple_center_x = center_x;
+    controller->retry_ripple_center_y = center_y;
 }
 
 void boot_controller_update_sd_mounted(struct boot_controller *controller, bool sd_mounted) {
@@ -405,6 +485,23 @@ void boot_controller_get_snapshot(const struct boot_controller *controller,
     snapshot_out->elapsed_seconds = controller->total_elapsed_seconds;
     snapshot_out->warning_elapsed_seconds = controller->warning_elapsed_seconds;
     snapshot_out->sweep_progress = controller->sweep_progress;
+    snapshot_out->warning_retry_pressed = controller->warning_retry_pressed;
+    snapshot_out->retry_ripple_active = controller->retry_ripple_active;
+    snapshot_out->retry_ripple_progress =
+        controller->retry_ripple_active
+            ? clamp_f32(controller->retry_ripple_elapsed_seconds /
+                            BOOT_RETRY_RIPPLE_DURATION_SECONDS,
+                        0.0f, 1.0f)
+            : 0.0f;
+    snapshot_out->retry_ripple_center_x = controller->retry_ripple_center_x;
+    snapshot_out->retry_ripple_center_y = controller->retry_ripple_center_y;
+    snapshot_out->telemetry_ripple_active = controller->telemetry_ripple_active;
+    snapshot_out->telemetry_ripple_progress =
+        controller->telemetry_ripple_active
+            ? clamp_f32(controller->telemetry_ripple_elapsed_seconds /
+                            BOOT_TELEMETRY_RIPPLE_DURATION_SECONDS,
+                        0.0f, 1.0f)
+            : 0.0f;
     snapshot_out->status_label = status_label;
     if (controller->has_library_scan_state) {
         struct boot_controller *mutable_controller = (struct boot_controller *)controller;
@@ -417,10 +514,12 @@ void boot_controller_get_snapshot(const struct boot_controller *controller,
                      sizeof(mutable_controller->dynamic_summary_line),
                      "V1.0 \xC2\xB7 EMPTY LIB \xC2\xB7 0 TRACKS");
         } else {
+            char track_count_text[20];
+            format_comma_u32(controller->library_track_count, track_count_text,
+                             sizeof(track_count_text));
             snprintf(mutable_controller->dynamic_summary_line,
                      sizeof(mutable_controller->dynamic_summary_line),
-                     "V1.0 \xC2\xB7 LIB OK \xC2\xB7 %u TRACKS",
-                     (unsigned)controller->library_track_count);
+                     "V1.0 \xC2\xB7 LIB OK \xC2\xB7 %s TRACKS", track_count_text);
         }
         snapshot_out->summary_line = mutable_controller->dynamic_summary_line;
     } else {

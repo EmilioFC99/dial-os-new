@@ -846,12 +846,6 @@ static void enter_home_from_boot_complete(struct app_runtime *runtime, uint64_t 
                     runtime->hardware.sd_mounted ? 1u : 0u);
 
     render_home_screen(runtime);
-
-    if (runtime->platform->telemetry_write != NULL) {
-        struct telemetry_snapshot snapshot;
-        build_telemetry_snapshot(runtime, false, now_ns, &snapshot);
-        runtime->platform->telemetry_write(runtime->platform->context, &snapshot);
-    }
 }
 
 static void begin_library_mount_sync(struct app_runtime *runtime);
@@ -1438,8 +1432,11 @@ void app_handle_button_action(struct app_runtime *runtime, enum physical_button_
     }
 }
 
-static bool is_inside_warning_retry_button(int32_t x, int32_t y) {
-    return abs(x - SCREEN_CENTER_X) <= 92 && y >= 238 && y <= 290;
+static bool is_inside_warning_retry_button(int32_t touch_x, int32_t touch_y) {
+    return touch_x >= BOOT_WARNING_RETRY_BUTTON_LEFT_X &&
+           touch_x <= BOOT_WARNING_RETRY_BUTTON_RIGHT_X &&
+           touch_y >= BOOT_WARNING_RETRY_BUTTON_TOP_Y &&
+           touch_y <= BOOT_WARNING_RETRY_BUTTON_BOTTOM_Y;
 }
 
 void app_handle_touch_event(struct app_runtime *runtime, const struct touch_event *event) {
@@ -1455,23 +1452,49 @@ void app_handle_touch_event(struct app_runtime *runtime, const struct touch_even
 
     if (runtime->state == UI_STATE_WARNING) {
         if (event->kind == TOUCH_EVENT_DOWN) {
-            runtime->warning_retry_pressed = is_inside_warning_retry_button(event->x, event->y);
+            bool inside = is_inside_warning_retry_button(event->x, event->y);
+            runtime->warning_retry_pressed = inside;
             runtime->warning_retry_start_x = event->x;
             runtime->warning_retry_start_y = event->y;
+            boot_controller_set_warning_retry_pressed(&runtime->boot, inside);
+            if (inside) {
+                render_boot_snapshot_frame(runtime);
+            }
+            return;
+        }
+        if (event->kind == TOUCH_EVENT_MOVE) {
+            if (runtime->warning_retry_pressed) {
+                int32_t delta_x = event->x - runtime->warning_retry_start_x;
+                int32_t delta_y = event->y - runtime->warning_retry_start_y;
+                float drift_sq = (float)(delta_x * delta_x + delta_y * delta_y);
+                bool still_valid =
+                    drift_sq <= BOOT_RETRY_TAP_DRIFT_LIMIT_PX * BOOT_RETRY_TAP_DRIFT_LIMIT_PX &&
+                    is_inside_warning_retry_button(event->x, event->y);
+                if (!still_valid) {
+                    runtime->warning_retry_pressed = false;
+                    boot_controller_set_warning_retry_pressed(&runtime->boot, false);
+                    render_boot_snapshot_frame(runtime);
+                }
+            }
             return;
         }
         if (event->kind == TOUCH_EVENT_UP && runtime->warning_retry_pressed) {
             runtime->warning_retry_pressed = false;
+            boot_controller_set_warning_retry_pressed(&runtime->boot, false);
             int32_t delta_x = event->x - runtime->warning_retry_start_x;
             int32_t delta_y = event->y - runtime->warning_retry_start_y;
             float drift_sq = (float)(delta_x * delta_x + delta_y * delta_y);
             if (drift_sq <= BOOT_RETRY_TAP_DRIFT_LIMIT_PX * BOOT_RETRY_TAP_DRIFT_LIMIT_PX &&
                 is_inside_warning_retry_button(event->x, event->y)) {
                 uint64_t now_ns = runtime->platform->monotonic_ns(runtime->platform->context);
+                boot_controller_trigger_retry_ripple(&runtime->boot, (float)event->x,
+                                                     (float)event->y);
                 boot_controller_retry_from_warning(&runtime->boot);
                 set_ui_state(runtime, UI_STATE_BOOT_ANIMATION);
                 runtime->last_boot_tick_ns = now_ns;
                 runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
+                render_boot_snapshot_frame(runtime);
+            } else {
                 render_boot_snapshot_frame(runtime);
             }
         }
@@ -1986,6 +2009,11 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 (unsigned)runtime->home_frames,
                                 (unsigned)runtime->home_max_frame_ms);
                 flush_runtime_logs(runtime, false);
+                if (runtime->platform->telemetry_write != NULL) {
+                    struct telemetry_snapshot snapshot;
+                    build_telemetry_snapshot(runtime, false, now_ns, &snapshot);
+                    runtime->platform->telemetry_write(runtime->platform->context, &snapshot);
+                }
             }
 
             if (runtime->home.active_screen != runtime->last_logged_home_screen ||

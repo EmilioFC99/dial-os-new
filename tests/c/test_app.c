@@ -412,9 +412,13 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
     TEST_ASSERT_EQ_STR("0664000C0000", fake.ipc_messages[0]);
     TEST_ASSERT_EQ_STR("0711000C0078", fake.ipc_messages[1]);
 
-    /* Complete remaining boot acts (~9.75s total) -> enters READY and writes telemetry */
-    advance_runtime_ticks(&runtime, &fake, 9300u);
+    /* Complete remaining boot acts -> enters READY without blocking FAT32 fsync on Frame 0 */
+    advance_runtime_ticks(&runtime, &fake, 4700u);
     TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
+    TEST_ASSERT_EQ_U32(0u, fake.telemetry_writes);
+
+    /* Finish Home entry (0.78s) -> telemetry flushes cleanly after transition settles */
+    advance_runtime_ticks(&runtime, &fake, 850u);
     TEST_ASSERT_EQ_U32(1u, fake.telemetry_writes);
     TEST_ASSERT_TRUE(fake.last_telemetry.idle_poweroff_disabled);
 
@@ -689,13 +693,41 @@ static void test_warning_tap_to_retry_recovery(void) {
     advance_runtime_ticks(&runtime, &fake, AA24_WARNING_TIMEOUT_MS + 50u);
     TEST_ASSERT_EQ_I32(UI_STATE_WARNING, runtime.state);
 
-    /* Tap on TAP TO RETRY button (180, 262) returns to BOOT_PHASE_BUFFER */
-    struct touch_event retry_down = {TOUCH_EVENT_DOWN, 180, 262, 13000ull};
-    struct touch_event retry_up = {TOUCH_EVENT_UP, 180, 262, 13030ull};
+    /* Tap outside button (on HOLD POWER TO SHUT DOWN caption at Y=310) does not retry */
+    struct touch_event caption_down = {TOUCH_EVENT_DOWN, 180, 310, 12900ull};
+    struct touch_event caption_up = {TOUCH_EVENT_UP, 180, 310, 12930ull};
+    app_handle_touch_event(&runtime, &caption_down);
+    TEST_ASSERT_FALSE(runtime.boot.warning_retry_pressed);
+    app_handle_touch_event(&runtime, &caption_up);
+    TEST_ASSERT_EQ_I32(UI_STATE_WARNING, runtime.state);
+
+    /* Touch down on TAP TO RETRY button (180, 268) triggers instant press inversion */
+    uint32_t presents_before_down = fake.present_count;
+    struct touch_event drag_down = {TOUCH_EVENT_DOWN, 180, 268, 12950ull};
+    app_handle_touch_event(&runtime, &drag_down);
+    TEST_ASSERT_TRUE(runtime.boot.warning_retry_pressed);
+    TEST_ASSERT_TRUE(fake.present_count > presents_before_down);
+
+    /* Dragging outside button clears press inversion and does not retry on release */
+    uint32_t presents_before_move = fake.present_count;
+    struct touch_event drag_move = {TOUCH_EVENT_MOVE, 180, 200, 12970ull};
+    struct touch_event drag_up = {TOUCH_EVENT_UP, 180, 200, 12990ull};
+    app_handle_touch_event(&runtime, &drag_move);
+    TEST_ASSERT_FALSE(runtime.boot.warning_retry_pressed);
+    TEST_ASSERT_TRUE(fake.present_count > presents_before_move);
+    app_handle_touch_event(&runtime, &drag_up);
+    TEST_ASSERT_EQ_I32(UI_STATE_WARNING, runtime.state);
+
+    /* Clean tap on TAP TO RETRY button (180, 268) -> (182, 266) returns to BOOT_PHASE_BUFFER */
+    struct touch_event retry_down = {TOUCH_EVENT_DOWN, 180, 268, 13000ull};
+    struct touch_event retry_up = {TOUCH_EVENT_UP, 182, 266, 13030ull};
     app_handle_touch_event(&runtime, &retry_down);
+    TEST_ASSERT_TRUE(runtime.boot.warning_retry_pressed);
     app_handle_touch_event(&runtime, &retry_up);
     TEST_ASSERT_EQ_I32(UI_STATE_BOOT_ANIMATION, runtime.state);
     TEST_ASSERT_EQ_I32(BOOT_PHASE_BUFFER, runtime.boot.phase);
+    TEST_ASSERT_FALSE(runtime.boot.warning_retry_pressed);
+    TEST_ASSERT_TRUE(runtime.boot.retry_ripple_active);
     app_destroy(&runtime);
 }
 
@@ -730,10 +762,10 @@ static void test_boot_large_stall_delta_does_not_skip_signal_lock_and_handoff(vo
     }
     TEST_ASSERT_EQ_U32(probes_before_events, probes_after_events);
 
-    /* Send aa24 and advance to just before Signal Lock (~7.9s) */
+    /* Send aa24 and advance to just before Signal Lock (~3.35s) */
     struct inbound_ipc_message aa24 = make_aa24_message(48u, 85u, 180u);
     app_handle_ipc_message(&runtime, &aa24);
-    advance_runtime_ticks(&runtime, &fake, 7900u);
+    advance_runtime_ticks(&runtime, &fake, 3350u);
     TEST_ASSERT_EQ_I32(UI_STATE_BOOT_ANIMATION, runtime.state);
 
     /* Inject a 3000 ms OS stall: clamped boot delta must NOT skip Acts 03 & 04 into Home */
@@ -980,8 +1012,8 @@ static void test_boot_cover_precache_defers_past_wake_and_recovers_sd_flicker(vo
     struct app_runtime runtime;
     app_initialize(&runtime, &operations);
 
-    /* Advance 900 ms (still in Act 01 WAKE): neither scan nor precache must have started */
-    advance_runtime_ticks(&runtime, &fake, 900u);
+    /* Advance 800 ms (still in Act 01 WAKE): neither scan nor precache must have started */
+    advance_runtime_ticks(&runtime, &fake, 800u);
     TEST_ASSERT_EQ_I32(BOOT_PHASE_WAKE, runtime.boot.phase);
     TEST_ASSERT_FALSE(runtime.library_scan_started);
     TEST_ASSERT_FALSE(runtime.boot_cover_precache_started);
