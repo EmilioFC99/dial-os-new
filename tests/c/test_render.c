@@ -1274,6 +1274,170 @@ static void test_render_playlists_and_picker_smoke(void) {
     free(pixels);
 }
 
+static void test_boot_redesign_visual_invariants(void) {
+    const uint32_t stride_pixels = 384u;
+    const uint32_t canary_value = 0xDEADBEEFu;
+    size_t buffer_pixels = (size_t)stride_pixels * SCREEN_HEIGHT;
+    uint32_t *pixels = malloc(buffer_pixels * sizeof(uint32_t));
+    TEST_ASSERT_TRUE(pixels != NULL);
+    for (size_t index = 0u; index < buffer_pixels; index++) {
+        pixels[index] = canary_value;
+    }
+
+    struct framebuffer_surface surface = {pixels, stride_pixels};
+    static const enum appearance_mode MODES[2] = {APPEARANCE_MODE_DARK, APPEARANCE_MODE_LIGHT};
+
+    for (uint32_t mode_index = 0u; mode_index < 2u; mode_index++) {
+        enum appearance_mode mode = MODES[mode_index];
+        const struct appearance_palette *palette = theme_get_palette(mode);
+        uint32_t canvas = palette->canvas;
+
+        /* Act 01 Wake: laser slit (0.08), polarity inversion flash (0.60), and 30-deg iso morph (0.85) */
+        struct boot_render_snapshot wake_slit = {
+            .phase = BOOT_PHASE_WAKE,
+            .act_progress = 0.08f,
+            .elapsed_seconds = 0.07f,
+            .status_label = "MEM // CHECK",
+        };
+        render_draw_boot_frame(&surface, &wake_slit, mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        struct boot_render_snapshot wake_flash = {
+            .phase = BOOT_PHASE_WAKE,
+            .act_progress = 0.60f,
+            .elapsed_seconds = 0.51f,
+            .status_label = "MEM // CHECK",
+        };
+        render_draw_boot_frame(&surface, &wake_flash, mode);
+        uint32_t flash_center =
+            pixels[render_map_coordinate_180(145u) * stride_pixels + render_map_coordinate_180(180u)];
+        TEST_ASSERT_EQ_U32(palette->signal_highlight, flash_center);
+
+        struct boot_render_snapshot wake_morph = {
+            .phase = BOOT_PHASE_WAKE,
+            .act_progress = 0.85f,
+            .elapsed_seconds = 0.72f,
+            .status_label = "MEM // CHECK",
+        };
+        render_draw_boot_frame(&surface, &wake_morph, mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        /* Act 02 Buffer: ordered dither rim + telemetry/retry ripples + implosion exit */
+        struct boot_render_snapshot buffer_active = {
+            .phase = BOOT_PHASE_BUFFER,
+            .act_progress = 0.62f,
+            .buffer_exit_progress = 0.0f,
+            .elapsed_seconds = 2.35f,
+            .sweep_progress = 0.62f,
+            .status_label = "SCAN // 1,240 TRACKS",
+            .telemetry_ripple_active = true,
+            .telemetry_ripple_progress = 0.40f,
+            .retry_ripple_active = true,
+            .retry_ripple_progress = 0.35f,
+            .retry_ripple_center_x = 180.0f,
+            .retry_ripple_center_y = 268.0f,
+        };
+        render_draw_boot_frame(&surface, &buffer_active, mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        struct boot_render_snapshot buffer_implode = {
+            .phase = BOOT_PHASE_BUFFER,
+            .act_progress = 1.0f,
+            .buffer_exit_progress = 0.65f,
+            .elapsed_seconds = 3.45f,
+            .sweep_progress = 1.0f,
+            .status_label = "LOCK // SYSTEM READY",
+        };
+        render_draw_boot_frame(&surface, &buffer_implode, mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        /* Act 03 Lock (stepped-slit shutter + settled) & Act 04 Z-Portal */
+        struct boot_render_snapshot lock_shutter = {
+            .phase = BOOT_PHASE_SIGNAL_LOCK,
+            .act_progress = 0.12f,
+            .elapsed_seconds = 3.68f,
+            .sweep_progress = 1.0f,
+            .status_label = "LOCK // SYSTEM READY",
+            .summary_line = "V1.0 \xC2\xB7 LIB OK \xC2\xB7 1,240 TRACKS",
+        };
+        render_draw_boot_frame(&surface, &lock_shutter, mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        struct boot_render_snapshot lock_settled = {
+            .phase = BOOT_PHASE_SIGNAL_LOCK,
+            .act_progress = 0.75f,
+            .elapsed_seconds = 4.35f,
+            .sweep_progress = 1.0f,
+            .status_label = "LOCK // SYSTEM READY",
+            .summary_line = "V1.0 \xC2\xB7 LIB OK \xC2\xB7 1,240 TRACKS",
+        };
+        render_draw_boot_frame(&surface, &lock_settled, mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        struct boot_render_snapshot portal_mid = {
+            .phase = BOOT_PHASE_HANDOFF,
+            .act_progress = 1.0f,
+            .handoff_progress = 0.50f,
+            .elapsed_seconds = 4.88f,
+            .sweep_progress = 1.0f,
+            .status_label = "LOCK // SYSTEM READY",
+            .summary_line = "V1.0 \xC2\xB7 LIB OK \xC2\xB7 1,240 TRACKS",
+        };
+        render_draw_boot_frame(&surface, &portal_mid, mode);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        struct boot_render_snapshot portal_end = {
+            .phase = BOOT_PHASE_HANDOFF,
+            .act_progress = 1.0f,
+            .handoff_progress = 0.95f,
+            .elapsed_seconds = 5.12f,
+            .sweep_progress = 1.0f,
+            .status_label = "LOCK // SYSTEM READY",
+            .summary_line = "V1.0 \xC2\xB7 LIB OK \xC2\xB7 1,240 TRACKS",
+        };
+        render_draw_boot_frame(&surface, &portal_end, mode);
+        /* Centered emblem remains visible at r=38 px on handoff end for pixel-matched Home Entry */
+        uint32_t emblem_top =
+            pixels[render_map_coordinate_180(142u) * stride_pixels + render_map_coordinate_180(180u)];
+        TEST_ASSERT_EQ_U32(palette->ink_primary, emblem_top);
+
+        /* Warning: entry micro-jitter, resting TAP TO RETRY, and pressed binary inversion */
+        struct boot_render_snapshot warning_resting = {
+            .phase = BOOT_PHASE_WARNING,
+            .act_progress = 0.92f,
+            .elapsed_seconds = 12.04f,
+            .warning_elapsed_seconds = 0.04f,
+            .sweep_progress = 0.92f,
+            .status_label = "POLLING /UI BUS",
+            .warning_retry_pressed = false,
+        };
+        render_draw_boot_frame(&surface, &warning_resting, mode);
+        uint32_t btn_rest_px =
+            pixels[render_map_coordinate_180(252u) * stride_pixels + render_map_coordinate_180(180u)];
+        TEST_ASSERT_EQ_U32(palette->surface, btn_rest_px);
+
+        struct boot_render_snapshot warning_pressed = warning_resting;
+        warning_pressed.warning_retry_pressed = true;
+        render_draw_boot_frame(&surface, &warning_pressed, mode);
+        uint32_t btn_press_px =
+            pixels[render_map_coordinate_180(252u) * stride_pixels + render_map_coordinate_180(180u)];
+        TEST_ASSERT_EQ_U32(palette->signal_highlight, btn_press_px);
+
+        /* Home Entry dissolve */
+        struct home_render_snapshot home_entry = {0};
+        home_entry.appearance_mode = mode;
+        home_entry.active_screen = ACTIVE_SCREEN_HOME;
+        home_entry.entry_progress = 0.15f;
+        home_entry.elapsed_seconds = 0.12f;
+        render_draw_home_frame(&surface, &home_entry);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, canvas);
+
+        TEST_ASSERT_EQ_U32(canary_value, pixels[SCREEN_WIDTH]);
+    }
+
+    free(pixels);
+}
+
 void run_render_tests(void) {
     printf("Suite: render\n");
     RUN_TEST(test_coordinate_mapping_and_circles);
@@ -1288,4 +1452,5 @@ void run_render_tests(void) {
     RUN_TEST(test_qol_visual_invariants);
     RUN_TEST(test_keyboard_screens_dark_and_light);
     RUN_TEST(test_render_playlists_and_picker_smoke);
+    RUN_TEST(test_boot_redesign_visual_invariants);
 }
