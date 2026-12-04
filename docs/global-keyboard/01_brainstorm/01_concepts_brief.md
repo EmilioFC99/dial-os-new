@@ -1,27 +1,26 @@
 # One thumb keyboard for DialOS
 
-**Design proposal · Emilio Flores · 3 December 2026**
+[Try the interactive keyboard](02_keyboard_study.html). Use a thumb on a touchscreen or hold the mouse button while dragging. The preview works offline.
 
-[See the same keystroke in Dark Mode and Light Mode](02_keyboard_study.html).
+## A character in one stroke
 
-Search, track metadata, playlists, Wi-Fi and Bluetooth share one keyboard. Tap a group, then tap a character. For example, with “ra” in the field, tap **DEF**, then **d**. The field now contains “rad”. This takes six taps for a three-letter prefix and ten for five letters. Search can show a matching track or artist after each character. A listener can select the match as soon as it appears.
+Search, track metadata, playlists, Wi-Fi and Bluetooth share the same eight rim groups and four center tiles. To enter **r**, press **pqrs** and keep holding. The four tiles give way to a circle divided into four letters. Drag onto **r**, check the preview above the circle, then lift. The keyboard inserts the character at the caret and the tiles return. For **abc**, the circle divides into three. Characters run clockwise from twelve o’clock in the order printed on the rim. Each character takes one press, drag and release. To cancel, lift outside the chooser or in its small central gap.
 
-## Under the thumb
+A three-to-five-letter search takes three to five strokes. Search can update its matches after each committed character. Other screens receive the same literal text and supply their own field label, masking and submit action. The preview supplies a plain editable field to try the keyboard.
 
-Keep Dial Iris’s familiar ABC, DEF, GHI, JKL, MNO, PQRS, TUV and WXYZ groups. Lay them along the lower semicircle in that order, with upright labels. The user can reach the full 55 mm screen with the right thumb. At the middle of the band, each sector measures about 8.4 mm along the arc and 10 mm deep. The field stays at the top, visible above the hand.
+## Four fixed controls
 
-1. Touch a group. Its sector moves inward and takes the highlight color. Lift on it to open a row of three or four characters below the field.
-2. Touch a character. Preview it at the caret so the thumb can cover the key without hiding the choice. Slide to correct the choice or lift outside the row to cancel.
-3. Release on the character to insert it once. The row closes and the next group is ready immediately, including for repeated letters.
+| Position | Tile | Tap |
+| --- | --- | --- |
+| Upper left | 123 / abc | Switch between letters and numbers. |
+| Upper right | Shift | On letters, toggle lowercase and uppercase. On numbers, toggle digits and symbols. The tile shows the alternate page. |
+| Lower left | Space | Insert a space at the caret. |
+| Lower right | Delete | Delete the selection or the character immediately before the caret. |
 
-Shift, Space, Delete and the character-page key occupy fixed positions. Reuse the keyboard’s existing letter, number and symbol pages to cover all 95 printable ASCII characters. Shift changes letter case. Space inserts one space. Tap the field to place the caret and Delete to remove the preceding character. The field scrolls to keep the caret visible.
+The existing Dial Iris page maps cover the 95 printable ASCII characters. Repeated letters use the same stroke twice. Letter case stays selected until Shift changes it.
 
-## What belongs to the screen
+## Shape and physical check
 
-The area below the text field can show a search match, Save for an edit, or the relevant Wi-Fi or Bluetooth action. The character row temporarily occupies that area while choosing a key. Every screen receives the literal text entered. A password field masks its text and previews with a dot. Search results, field limits and submission belong to the calling screen.
+The optical disc in reference 09 supplies the perimeter divisions. The four center controls share a circular outline with the character chooser so the listener’s eye has one destination. The active group moves inward on contact. The selected slice takes the signal color and its character appears beneath the text field, clear of the thumb. References 04 and 13 and the illustrated manifesto guide the contrast between the quiet controls and the active selection.
 
-## Visual references and physical check
-
-Reference 09 gives the disc its perimeter divisions. The illustrated manifesto’s stepped planes and Home transition inform the inward movement of the selected sector. References 04 and 13 inform the use of one signal color against a quiet surface. The sector’s movement and the preview at the caret also communicate selection in both appearances.
-
-On the Disc, try a three-to-five-letter artist prefix, correct the middle of a playlist name, and enter a disposable mixed-case password with a digit and punctuation. Check the narrow inner edges and the four-character row for wrong taps, and watch whether the right thumb hides the preview. The drawings establish the intended geometry. Comfort and accuracy still need a hardware trial.
+The preview includes both appearances and a nominal 55 mm display inside a 65 mm housing. Browser zoom and display scaling affect physical size. On the Disc, check whether the right thumb can reach the far slice of a four-character group without shifting grip and whether the text preview stays visible. Try a short artist prefix, a correction inside a playlist name and a disposable mixed-case password with punctuation.
