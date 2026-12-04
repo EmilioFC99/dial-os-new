@@ -846,12 +846,6 @@ static void enter_home_from_boot_complete(struct app_runtime *runtime, uint64_t 
                     runtime->hardware.sd_mounted ? 1u : 0u);
 
     render_home_screen(runtime);
-
-    if (runtime->platform->telemetry_write != NULL) {
-        struct telemetry_snapshot snapshot;
-        build_telemetry_snapshot(runtime, false, now_ns, &snapshot);
-        runtime->platform->telemetry_write(runtime->platform->context, &snapshot);
-    }
 }
 
 static void begin_library_mount_sync(struct app_runtime *runtime);
@@ -2015,6 +2009,11 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 (unsigned)runtime->home_frames,
                                 (unsigned)runtime->home_max_frame_ms);
                 flush_runtime_logs(runtime, false);
+                if (runtime->platform->telemetry_write != NULL) {
+                    struct telemetry_snapshot snapshot;
+                    build_telemetry_snapshot(runtime, false, now_ns, &snapshot);
+                    runtime->platform->telemetry_write(runtime->platform->context, &snapshot);
+                }
             }
 
             if (runtime->home.active_screen != runtime->last_logged_home_screen ||

@@ -412,9 +412,13 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
     TEST_ASSERT_EQ_STR("0664000C0000", fake.ipc_messages[0]);
     TEST_ASSERT_EQ_STR("0711000C0078", fake.ipc_messages[1]);
 
-    /* Complete remaining boot acts (<= 5.5s total) -> enters READY and writes telemetry */
-    advance_runtime_ticks(&runtime, &fake, 5000u);
+    /* Complete remaining boot acts -> enters READY without blocking FAT32 fsync on Frame 0 */
+    advance_runtime_ticks(&runtime, &fake, 4700u);
     TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
+    TEST_ASSERT_EQ_U32(0u, fake.telemetry_writes);
+
+    /* Finish Home entry (0.78s) -> telemetry flushes cleanly after transition settles */
+    advance_runtime_ticks(&runtime, &fake, 850u);
     TEST_ASSERT_EQ_U32(1u, fake.telemetry_writes);
     TEST_ASSERT_TRUE(fake.last_telemetry.idle_poweroff_disabled);
 

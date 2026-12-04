@@ -223,6 +223,54 @@ static void draw_iso_box(const struct framebuffer_surface *surface, float u_orig
     render_draw_line_fast(surface, top3.x, top3.y, top0.x, top0.y, stroke_color, alpha);
 }
 
+static void draw_thin_circle_fast(const struct framebuffer_surface *surface, float center_x,
+                                  float center_y, float radius, uint32_t color, float alpha) {
+    if (alpha <= ALPHA_VISIBILITY_THRESHOLD || radius < 1.0f) {
+        return;
+    }
+    int32_t cx = (int32_t)lroundf(center_x);
+    int32_t cy = (int32_t)lroundf(center_y);
+    int32_t rad = (int32_t)lroundf(radius);
+    if (rad <= 0) {
+        return;
+    }
+    float clamped_alpha = render_clamp_f32(alpha, 0.0f, 1.0f);
+    uint8_t alpha_u8 = (uint8_t)lroundf(clamped_alpha * 255.0f);
+    if (alpha_u8 == 0u) {
+        return;
+    }
+
+    int32_t offset_x = rad;
+    int32_t offset_y = 0;
+    int32_t decision = 1 - offset_x;
+    while (offset_x >= offset_y) {
+        int32_t pts[8][2] = {
+            {cx + offset_x, cy + offset_y},
+            {cx + offset_y, cy + offset_x},
+            {cx - offset_y, cy + offset_x},
+            {cx - offset_x, cy + offset_y},
+            {cx - offset_x, cy - offset_y},
+            {cx - offset_y, cy - offset_x},
+            {cx + offset_y, cy - offset_x},
+            {cx + offset_x, cy - offset_y},
+        };
+        for (uint32_t idx = 0u; idx < 8u; idx++) {
+            int32_t px = pts[idx][0];
+            int32_t py = pts[idx][1];
+            if (px >= 0 && px < (int32_t)SCREEN_WIDTH && py >= 0 && py < (int32_t)SCREEN_HEIGHT) {
+                render_blend_pixel(surface, px, py, color, alpha_u8);
+            }
+        }
+        offset_y++;
+        if (decision < 0) {
+            decision += 2 * offset_y + 1;
+        } else {
+            offset_x--;
+            decision += 2 * (offset_y - offset_x) + 1;
+        }
+    }
+}
+
 void render_draw_boot_iso_background(const struct framebuffer_surface *surface, float elapsed_seconds,
                                      float reveal_ratio, bool include_monoliths,
                                      const struct appearance_palette *palette) {
@@ -235,7 +283,7 @@ void render_draw_boot_iso_background(const struct framebuffer_surface *surface, 
     }
 
     float base_alpha = ISO_BG_CONTRAST_ALPHA * clamped_reveal;
-    float spacing = 40.0f;
+    float spacing = 48.0f;
     float drift_u = fmodf(elapsed_seconds * 8.0f, spacing);
     float drift_v = fmodf(elapsed_seconds * 3.2f, spacing);
     if (drift_u < 0.0f) {
@@ -252,12 +300,15 @@ void render_draw_boot_iso_background(const struct framebuffer_surface *surface, 
     }
 
     float max_radius_sq = (clamped_reveal * 200.0f) * (clamped_reveal * 200.0f);
-    for (int32_t index_u = -6; index_u <= 6; index_u++) {
-        for (int32_t index_v = -6; index_v <= 6; index_v++) {
+    for (int32_t index_u = -4; index_u <= 4; index_u++) {
+        for (int32_t index_v = -4; index_v <= 4; index_v++) {
             float u_coord = (float)index_u * spacing + drift_u;
             float v_coord = (float)index_v * spacing + drift_v;
             struct point_2d pt = project_iso_point(u_coord, v_coord, 0.0f);
-            if (pt.x < -8.0f || pt.x > 368.0f || pt.y < -8.0f || pt.y > 368.0f) {
+            int32_t center_px = (int32_t)lroundf(pt.x);
+            int32_t center_py = (int32_t)lroundf(pt.y);
+            if (center_px < 4 || center_px > (int32_t)SCREEN_COORDINATE_MAX - 4 ||
+                center_py < 4 || center_py > (int32_t)SCREEN_COORDINATE_MAX - 4) {
                 continue;
             }
             float dx = pt.x - (float)SCREEN_CENTER_X;
@@ -272,14 +323,25 @@ void render_draw_boot_iso_background(const struct framebuffer_surface *surface, 
             if (mark_alpha > 0.28f) {
                 mark_alpha = 0.28f;
             }
+            uint8_t mark_alpha_u8 = (uint8_t)lroundf(mark_alpha * 255.0f);
+            if (mark_alpha_u8 == 0u) {
+                continue;
+            }
             if (((index_u + index_v) & 1) == 0) {
-                render_draw_line_fast(surface, pt.x - 3.0f, pt.y, pt.x + 3.0f, pt.y, mark_color,
-                                      mark_alpha);
-                render_draw_line_fast(surface, pt.x, pt.y - 3.0f, pt.x, pt.y + 3.0f, mark_color,
-                                      mark_alpha);
+                for (int32_t step = -2; step <= 2; step++) {
+                    render_blend_pixel(surface, center_px + step, center_py, mark_color,
+                                       mark_alpha_u8);
+                    if (step != 0) {
+                        render_blend_pixel(surface, center_px, center_py + step, mark_color,
+                                           mark_alpha_u8);
+                    }
+                }
             } else {
-                render_draw_filled_rect_alpha(surface, pt.x - 1.0f, pt.y - 1.0f, 2.0f, 2.0f,
-                                              mark_color, mark_alpha);
+                render_blend_pixel(surface, center_px - 1, center_py - 1, mark_color,
+                                   mark_alpha_u8);
+                render_blend_pixel(surface, center_px, center_py - 1, mark_color, mark_alpha_u8);
+                render_blend_pixel(surface, center_px - 1, center_py, mark_color, mark_alpha_u8);
+                render_blend_pixel(surface, center_px, center_py, mark_color, mark_alpha_u8);
             }
         }
     }
@@ -529,9 +591,9 @@ static void render_act_wake_matrix(const struct framebuffer_surface *surface, fl
                               (float)SCREEN_CENTER_X + aperture_half_w,
                               (float)SCREEN_CENTER_Y + split_y, palette->telemetry_cyan, slit_alpha);
 
-        render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y,
-                           12.0f + slit_progress * 148.0f, 1.0f, 0.0f, FULL_CIRCLE_RADIANS,
-                           palette->signal_highlight, (1.0f - slit_progress) * 0.85f);
+        draw_thin_circle_fast(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y,
+                              12.0f + slit_progress * 148.0f, palette->signal_highlight,
+                              (1.0f - slit_progress) * 0.85f);
     }
 
     float tick_reveal_progress =
@@ -655,7 +717,7 @@ static void render_act_buffer_sweep(const struct framebuffer_surface *surface,
     float exit_ease = render_ease_in_out_cubic(exit_progress);
     float exit_alpha = 1.0f - render_normalize_range(exit_progress, 0.55f, 1.0f);
 
-    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, true, palette);
+    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, false, palette);
 
     /* Single-pass Ordered-Dither Caliper Ring (r = 154 px, 48 segments) */
     uint32_t filled_segment_count = (uint32_t)lroundf(clamped_sweep * (float)RIM_SEGMENT_COUNT);
@@ -721,17 +783,16 @@ static void render_act_buffer_sweep(const struct framebuffer_surface *surface,
 
     if (snapshot->telemetry_ripple_active) {
         float ripple_ease = render_ease_out_expo(snapshot->telemetry_ripple_progress);
-        render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, 166.0f, 36.0f + ripple_ease * 100.0f,
-                           1.0f, 0.0f, FULL_CIRCLE_RADIANS, palette->telemetry_cyan,
-                           (1.0f - snapshot->telemetry_ripple_progress) * 0.65f);
+        draw_thin_circle_fast(surface, (float)SCREEN_CENTER_X, 166.0f,
+                              36.0f + ripple_ease * 100.0f, palette->telemetry_cyan,
+                              (1.0f - snapshot->telemetry_ripple_progress) * 0.65f);
     }
 
     if (snapshot->retry_ripple_active) {
         float ripple_ease = render_ease_out_expo(snapshot->retry_ripple_progress);
-        render_draw_arc_aa(surface, snapshot->retry_ripple_center_x,
-                           snapshot->retry_ripple_center_y, 8.0f + ripple_ease * 58.0f, 1.5f, 0.0f,
-                           FULL_CIRCLE_RADIANS, palette->signal_highlight,
-                           1.0f - snapshot->retry_ripple_progress);
+        draw_thin_circle_fast(surface, snapshot->retry_ripple_center_x,
+                              snapshot->retry_ripple_center_y, 8.0f + ripple_ease * 58.0f,
+                              palette->signal_highlight, 1.0f - snapshot->retry_ripple_progress);
     }
 
     float entry_scale = render_lerp_f32(
@@ -757,7 +818,7 @@ static void render_act_signal_lock(const struct framebuffer_surface *surface, fl
     float lock_settle = render_ease_out_expo(render_normalize_range(act_progress, 0.08f, 0.55f));
     float handoff_ease = render_ease_in_out_cubic(handoff_progress);
 
-    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, true, palette);
+    render_draw_boot_iso_background(surface, elapsed_seconds, 1.0f, false, palette);
 
     /* Early subtle Home perspective floor hint during late Z-Portal (handoff 0.72..1.0) */
     if (handoff_progress > 0.72f) {
@@ -779,9 +840,9 @@ static void render_act_signal_lock(const struct framebuffer_surface *surface, fl
             float rp = render_normalize_range(act_progress, 0.02f + (float)ripple_index * 0.06f,
                                               0.34f + (float)ripple_index * 0.06f);
             if (rp > 0.0f && rp < 1.0f) {
-                render_draw_arc_aa(
+                draw_thin_circle_fast(
                     surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y,
-                    14.0f + render_ease_out_expo(rp) * 146.0f, 1.5f, 0.0f, FULL_CIRCLE_RADIANS,
+                    14.0f + render_ease_out_expo(rp) * 146.0f,
                     ripple_index == 0u ? palette->signal_highlight : palette->telemetry_cyan,
                     (1.0f - rp) * 0.85f);
             }
