@@ -105,6 +105,7 @@ struct app_runtime {
     bool home_entry_logged;
     uint64_t perf_window_start_ns;
     uint32_t perf_window_frames;
+    uint32_t perf_window_keyboard_frames;
     uint32_t perf_window_total_frame_ms;
     uint32_t perf_window_max_frame_ms;
     uint32_t perf_window_max_tick_ms;

@@ -798,6 +798,7 @@ static void test_persistent_event_and_performance_logging(void) {
     TEST_ASSERT_TRUE(strstr(fake.log_output, "BOOT complete -> home") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "HOME entry_complete") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "PERF home") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "keyboard_frames=0") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "tick_max_ms=") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "cov_ram=") != NULL);
 

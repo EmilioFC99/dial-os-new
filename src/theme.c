@@ -2,6 +2,8 @@
 
 static const struct appearance_palette DARK_MODE_PALETTE = {
     .canvas = 0xFF060709u,
+    .key_wall = 0xFF303843u,
+    .key_shadow = 0xFF080B10u,
     .surface = 0xFF12151Bu,
     .hairline = 0xFF232833u,
     .hairline_strong = 0xFF485060u,
@@ -29,6 +31,8 @@ static const struct appearance_palette DARK_MODE_PALETTE = {
 
 static const struct appearance_palette LIGHT_MODE_PALETTE = {
     .canvas = 0xFFE6E8EBu,
+    .key_wall = 0xFF959CA6u,
+    .key_shadow = 0xFF676E77u,
     .surface = 0xFFD6D9DFu,
     .hairline = 0xFFC0C5CEu,
     .hairline_strong = 0xFF828A96u,
