@@ -1486,6 +1486,36 @@ static void test_playlist_keyboard_end_to_end(void) {
     (void)system(rm_cmd);
 }
 
+static void test_power_wake_resets_perf_window_counters(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+
+    struct inbound_ipc_message aa24 = make_aa24_message(0u, 2u, 140u);
+    app_handle_ipc_message(&runtime, &aa24);
+    advance_runtime_ticks(&runtime, &fake, 9850u);
+    TEST_ASSERT_EQ_I32(UI_STATE_HOME, runtime.state);
+
+    /* Accumulate ~2000 ms of Home frames (< 5000 ms PERF flush interval) */
+    advance_runtime_ticks(&runtime, &fake, 2000u);
+    TEST_ASSERT_TRUE(runtime.perf_window_frames >= 100u);
+
+    /* Lock -> sleep 1000 ms -> wake must reset perf_window_frames before wake render */
+    app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
+    TEST_ASSERT_EQ_I32(UI_STATE_LOCKED, runtime.state);
+    advance_runtime_ticks(&runtime, &fake, 1000u);
+    app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
+    TEST_ASSERT_EQ_I32(UI_STATE_HOME, runtime.state);
+
+    TEST_ASSERT_TRUE(runtime.perf_window_frames <= 1u);
+    TEST_ASSERT_EQ_U32(0u, runtime.perf_window_slow_frames);
+
+    app_destroy(&runtime);
+}
+
 void run_app_tests(void) {
     printf("Suite: app\n");
     RUN_TEST(test_crash_formatting_and_count_parsing);
@@ -1507,4 +1537,5 @@ void run_app_tests(void) {
     RUN_TEST(test_now_playing_persistence_across_reboot_and_resume_seek);
     RUN_TEST(test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc);
     RUN_TEST(test_playlist_keyboard_end_to_end);
+    RUN_TEST(test_power_wake_resets_perf_window_counters);
 }

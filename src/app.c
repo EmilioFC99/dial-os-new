@@ -395,6 +395,16 @@ static void render_home_screen(struct app_runtime *runtime) {
     }
 }
 
+static void reset_perf_window(struct app_runtime *runtime, uint64_t now_ns) {
+    runtime->perf_window_start_ns = now_ns;
+    runtime->perf_window_frames = 0u;
+    runtime->perf_window_total_frame_ms = 0u;
+    runtime->perf_window_max_frame_ms = 0u;
+    runtime->perf_window_max_tick_ms = 0u;
+    runtime->perf_window_max_cover_ms = 0u;
+    runtime->perf_window_slow_frames = 0u;
+}
+
 static void build_telemetry_snapshot(const struct app_runtime *runtime, bool is_shutdown_update,
                                      uint64_t now_ns, struct telemetry_snapshot *snapshot_out) {
     memset(snapshot_out, 0, sizeof(*snapshot_out));
@@ -834,7 +844,7 @@ static void enter_home_from_boot_complete(struct app_runtime *runtime, uint64_t 
     runtime->ready_entered_ns = now_ns;
     runtime->last_battery_poll_ns = now_ns;
     runtime->last_home_tick_ns = now_ns;
-    runtime->perf_window_start_ns = now_ns;
+    reset_perf_window(runtime, now_ns);
     runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
 
     logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "BOOT",
@@ -1362,7 +1372,7 @@ void app_handle_button_action(struct app_runtime *runtime, enum physical_button_
                 sync_home_telemetry(runtime);
                 runtime->last_battery_poll_ns = now_ns;
                 runtime->last_home_tick_ns = now_ns;
-                runtime->perf_window_start_ns = now_ns;
+                reset_perf_window(runtime, now_ns);
                 runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
                 set_ui_state(runtime, UI_STATE_HOME);
                 render_home_screen(runtime);
@@ -2063,13 +2073,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 (unsigned)cov_decodes, (unsigned)cov_max_ms,
                                 (unsigned)runtime->hardware.battery_percent,
                                 (unsigned)runtime->home.telemetry.volume_percent);
-                runtime->perf_window_start_ns = now_ns;
-                runtime->perf_window_frames = 0u;
-                runtime->perf_window_total_frame_ms = 0u;
-                runtime->perf_window_max_frame_ms = 0u;
-                runtime->perf_window_max_tick_ms = 0u;
-                runtime->perf_window_max_cover_ms = 0u;
-                runtime->perf_window_slow_frames = 0u;
+                reset_perf_window(runtime, now_ns);
                 flush_runtime_logs(runtime, false);
             }
 
