@@ -1076,6 +1076,76 @@ static void test_qol_visual_invariants(void) {
     free(pixels);
 }
 
+static uint32_t keyboard_region_signature(const struct keyboard_controller *controller,
+                                          uint32_t left, uint32_t top, uint32_t width, uint32_t height) {
+    static uint32_t pixels[SCREEN_HEIGHT * SCREEN_WIDTH];
+    struct framebuffer_surface surface = {.pixels = pixels, .stride_pixels = SCREEN_WIDTH};
+    render_draw_keyboard_frame(&surface, controller, APPEARANCE_MODE_DARK);
+    uint32_t signature = 0;
+    for (uint32_t row = top; row < top + height; row++) {
+        for (uint32_t column = left; column < left + width; column++) {
+            signature = signature * 31u + pixels[render_map_coordinate_180(row) * SCREEN_WIDTH +
+                                                  render_map_coordinate_180(column)];
+        }
+    }
+    return signature;
+}
+
+static void test_keyboard_control_polarity(void) {
+    struct keyboard_controller controller;
+    keyboard_controller_initialize(&controller);
+    struct keyboard_config config = {.title = "EDIT", .max_length = 48u};
+    keyboard_controller_open(&controller, &config);
+    controller.entry_progress = 1.0f;
+    const struct appearance_palette *palette = theme_get_palette(APPEARANCE_MODE_DARK);
+    TEST_ASSERT_EQ_U32(palette->ink_primary, keyboard_region_signature(&controller, 138, 246, 1, 1));
+    controller.active_sector_index = 0;
+    TEST_ASSERT_EQ_U32(palette->signal_highlight, keyboard_region_signature(&controller, 44, 170, 1, 1));
+}
+
+static void test_keyboard_long_text_caret(void) {
+    struct keyboard_controller controller;
+    keyboard_controller_initialize(&controller);
+    struct keyboard_config config = {.initial_text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+                                     .max_length = 48u};
+    keyboard_controller_open(&controller, &config);
+    /* The block caret fits before the 18 px lookahead at the right of the field. */
+    uint32_t lit = keyboard_region_signature(&controller, 260, 56, 8, 16);
+    controller.elapsed_seconds = 0.8f;
+    TEST_ASSERT_TRUE(lit != keyboard_region_signature(&controller, 260, 56, 8, 16));
+}
+
+static void test_keyboard_edit_feedback(void) {
+    struct keyboard_controller controller;
+    keyboard_controller_initialize(&controller);
+    struct keyboard_config config = {.title = "EDIT", .initial_text = "aéz",
+                                     .initial_mode = KEYBOARD_MODE_ALPHA_LOWER, .max_length = 48u};
+    keyboard_controller_open(&controller, &config);
+    controller.cursor_codepoint_index = 2;
+    uint32_t resting = keyboard_region_signature(&controller, 80, 54, 140, 20);
+    controller.active_sector_index = 0;
+    controller.hovered_key_index = 1;
+    controller.interaction_state = KEYBOARD_STATE_SLIDE_HOVER;
+    TEST_ASSERT_TRUE(resting != keyboard_region_signature(&controller, 80, 54, 140, 20));
+    controller.interaction_state = KEYBOARD_STATE_RESTING;
+    controller.hovered_key_index = -1;
+    uint32_t lowercase = keyboard_region_signature(&controller, 80, 20, 200, 22);
+    controller.shift_state = KEYBOARD_SHIFT_CAPS;
+    TEST_ASSERT_TRUE(lowercase != keyboard_region_signature(&controller, 80, 20, 200, 22));
+    uint32_t divider = keyboard_region_signature(&controller, 80, 101, 200, 5);
+    controller.background_strike_direction = -1;
+    controller.background_strike_impulse = 1.0f;
+    TEST_ASSERT_TRUE(divider != keyboard_region_signature(&controller, 80, 101, 200, 5));
+
+    controller.mask_password = true;
+    controller.password_reveal_remaining_seconds = KEYBOARD_PASSWORD_REVEAL_SECONDS;
+    controller.password_reveal_codepoint_index = 1;
+    uint32_t masked = keyboard_region_signature(&controller, 80, 54, 140, 20);
+    controller.password_revealed = true;
+    snprintf(controller.text, sizeof(controller.text), "*é*");
+    TEST_ASSERT_EQ_U32(masked, keyboard_region_signature(&controller, 80, 54, 140, 20));
+}
+
 static void test_keyboard_screens_dark_and_light(void) {
     const uint32_t stride_pixels = 384u;
     uint32_t *pixels = malloc(stride_pixels * SCREEN_HEIGHT * sizeof(uint32_t));
@@ -1112,6 +1182,22 @@ static void test_keyboard_screens_dark_and_light(void) {
     controller.back_swipe_progress = 0.6f;
     render_draw_keyboard_frame(&surface, &controller, APPEARANCE_MODE_DARK);
     assert_full_canvas_and_content_present(pixels, stride_pixels, dark->canvas);
+
+    /* 4. Cursor Scrub + CAPS + Alert Banner Light & Dark Mode */
+    controller.diacritic_base_letter = '\0';
+    controller.back_swipe_progress = 0.0f;
+    controller.interaction_state = KEYBOARD_STATE_CURSOR_SCRUB;
+    controller.shift_state = KEYBOARD_SHIFT_CAPS;
+    controller.background_shift_lift = 1.0f;
+    controller.cursor_codepoint_index = 4u;
+    controller.status.is_alert = true;
+    snprintf(controller.status.message, sizeof(controller.status.message), "NAME ALREADY EXISTS");
+    render_draw_keyboard_frame(&surface, &controller, APPEARANCE_MODE_DARK);
+    assert_full_canvas_and_content_present(pixels, stride_pixels, dark->canvas);
+
+    controller.page = KEYBOARD_PAGE_NUM;
+    render_draw_keyboard_frame(&surface, &controller, APPEARANCE_MODE_LIGHT);
+    assert_full_canvas_and_content_present(pixels, stride_pixels, light->canvas);
 
     free(pixels);
 }
@@ -1636,6 +1722,9 @@ void run_render_tests(void) {
     RUN_TEST(test_span_optimized_rect_and_circle_parity);
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_qol_visual_invariants);
+    RUN_TEST(test_keyboard_control_polarity);
+    RUN_TEST(test_keyboard_long_text_caret);
+    RUN_TEST(test_keyboard_edit_feedback);
     RUN_TEST(test_keyboard_screens_dark_and_light);
     RUN_TEST(test_render_playlists_and_picker_smoke);
     RUN_TEST(test_boot_redesign_visual_invariants);
