@@ -1138,6 +1138,26 @@ static void test_keyboard_clean_background_across_shift(void) {
     }
 }
 
+static void test_keyboard_confirm_relief_and_travel(void) {
+    struct keyboard_controller keyboard;
+    keyboard_controller_initialize(&keyboard);
+    struct keyboard_config config = {.initial_text = "Music", .max_length = 48};
+    keyboard_controller_open(&keyboard, &config);
+    keyboard.entry_progress = 1;
+    uint32_t top = keyboard_region_signature(&keyboard, 178, 170, 4, 1);
+    uint32_t face = keyboard_region_signature(&keyboard, 178, 179, 4, 1);
+    TEST_ASSERT_EQ_U32(face, top);
+    keyboard.pointer_active = true;
+    keyboard.interaction_state = KEYBOARD_STATE_UTILITY_HOLD;
+    keyboard.pressed_utility = KEYBOARD_UTIL_CONFIRM;
+    for (uint32_t frame = 0; frame < 20; frame++) keyboard_controller_step(&keyboard, 1.0f / 60.0f);
+    TEST_ASSERT_TRUE(top != keyboard_region_signature(&keyboard, 178, 170, 4, 1));
+    keyboard.pointer_active = false;
+    keyboard.interaction_state = KEYBOARD_STATE_RESTING;
+    for (uint32_t frame = 0; frame < 30; frame++) keyboard_controller_step(&keyboard, 1.0f / 60.0f);
+    TEST_ASSERT_EQ_U32(top, keyboard_region_signature(&keyboard, 178, 170, 4, 1));
+}
+
 static void test_keyboard_control_polarity(void) {
     struct keyboard_controller controller;
     keyboard_controller_initialize(&controller);
@@ -1145,7 +1165,7 @@ static void test_keyboard_control_polarity(void) {
     keyboard_controller_open(&controller, &config);
     controller.entry_progress = 1.0f;
     const struct appearance_palette *palette = theme_get_palette(APPEARANCE_MODE_DARK);
-    TEST_ASSERT_EQ_U32(palette->ink_primary, keyboard_region_signature(&controller, 138, 246, 1, 1));
+    TEST_ASSERT_EQ_U32(palette->ink_primary, keyboard_region_signature(&controller, 138, 243, 1, 1));
     controller.status.is_valid = true;
     uint32_t upper_corner = keyboard_region_signature(&controller, 150, 170, 6, 6);
     uint32_t lower_corner = keyboard_region_signature(&controller, 205, 225, 6, 6);
@@ -1153,7 +1173,7 @@ static void test_keyboard_control_polarity(void) {
     TEST_ASSERT_EQ_U32(upper_corner, keyboard_region_signature(&controller, 150, 170, 6, 6));
     TEST_ASSERT_EQ_U32(lower_corner, keyboard_region_signature(&controller, 205, 225, 6, 6));
     controller.active_sector_index = 0;
-    TEST_ASSERT_EQ_U32(palette->signal_highlight, keyboard_region_signature(&controller, 44, 170, 1, 1));
+    TEST_ASSERT_EQ_U32(palette->signal_highlight, keyboard_region_signature(&controller, 43, 166, 1, 1));
 }
 
 static void test_keyboard_group_label_and_checkmark_edges(void) {
@@ -1866,6 +1886,7 @@ void run_render_tests(void) {
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_qol_visual_invariants);
     RUN_TEST(test_keyboard_clean_background_across_shift);
+    RUN_TEST(test_keyboard_confirm_relief_and_travel);
     RUN_TEST(test_keyboard_control_polarity);
     RUN_TEST(test_keyboard_group_label_and_checkmark_edges);
     RUN_TEST(test_keyboard_letter_spacing_and_scroll);

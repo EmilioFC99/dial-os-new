@@ -16,6 +16,8 @@ struct cube_face_palette {
 
 struct appearance_palette {
     uint32_t canvas;
+    uint32_t key_wall;
+    uint32_t key_shadow;
     uint32_t surface;
     uint32_t hairline;
     uint32_t hairline_strong;

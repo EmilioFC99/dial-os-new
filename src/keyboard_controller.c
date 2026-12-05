@@ -1,4 +1,5 @@
 #include "keyboard_controller.h"
+#include "render_primitives.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -306,7 +307,17 @@ static bool delete_word_before_cursor(struct keyboard_controller *controller) {
     return true;
 }
 
-static int32_t hit_test_outer_sector(int32_t pointer_x, int32_t pointer_y) {
+/* Recover the resting face coordinate so touch targets stay stable during key travel. */
+static struct point_2d key_touch_point(int32_t pointer_x, int32_t pointer_y, float height) {
+    float inverse_scale = 1.0f - height / PERSPECTIVE_FOCAL_PX;
+    return (struct point_2d){
+        KEYBOARD_DIAL_CENTER_X + (pointer_x - KEYBOARD_DIAL_CENTER_X) * inverse_scale,
+        KEYBOARD_DIAL_CENTER_Y + (pointer_y - KEYBOARD_DIAL_CENTER_Y) * inverse_scale +
+            height * KEYBOARD_RELIEF_SLOPE
+    };
+}
+
+static int32_t sector_at(float pointer_x, float pointer_y) {
     float delta_x = (float)pointer_x - KEYBOARD_DIAL_CENTER_X;
     float delta_y = (float)pointer_y - KEYBOARD_DIAL_CENTER_Y;
     float radius = sqrtf(delta_x * delta_x + delta_y * delta_y);
@@ -329,6 +340,12 @@ static int32_t hit_test_outer_sector(int32_t pointer_x, int32_t pointer_y) {
         return sector_index;
     }
     return -1;
+}
+
+static int32_t hit_test_outer_sector(int32_t pointer_x, int32_t pointer_y) {
+    struct point_2d face = key_touch_point(pointer_x, pointer_y, KEYBOARD_KEY_HEIGHT_PX);
+    int32_t sector = sector_at(face.x, face.y);
+    return sector >= 0 ? sector : sector_at(pointer_x, pointer_y);
 }
 
 static int32_t hit_test_bloom_key(const struct keyboard_controller *controller, int32_t pointer_x,
@@ -385,7 +402,7 @@ static int32_t hit_test_bloom_key(const struct keyboard_controller *controller, 
     return -1;
 }
 
-static enum keyboard_utility_id hit_test_utility_control(int32_t pointer_x, int32_t pointer_y) {
+static enum keyboard_utility_id utility_at(float pointer_x, float pointer_y) {
     float delta_x = (float)pointer_x - KEYBOARD_UTILITY_CENTER_X;
     float delta_y = (float)pointer_y - KEYBOARD_UTILITY_CENTER_Y;
     float abs_x = fabsf(delta_x);
@@ -408,6 +425,16 @@ static enum keyboard_utility_id hit_test_utility_control(int32_t pointer_x, int3
         return KEYBOARD_UTIL_BKSP;
     }
     return KEYBOARD_UTIL_NONE;
+}
+
+static enum keyboard_utility_id hit_test_utility_control(int32_t pointer_x, int32_t pointer_y) {
+    struct point_2d confirm = key_touch_point(pointer_x, pointer_y, KEYBOARD_CONFIRM_HEIGHT_PX);
+    if (utility_at(confirm.x, confirm.y) == KEYBOARD_UTIL_CONFIRM) {
+        return KEYBOARD_UTIL_CONFIRM;
+    }
+    struct point_2d face = key_touch_point(pointer_x, pointer_y, KEYBOARD_KEY_HEIGHT_PX);
+    enum keyboard_utility_id utility = utility_at(face.x, face.y);
+    return utility != KEYBOARD_UTIL_NONE ? utility : utility_at(pointer_x, pointer_y);
 }
 
 static bool is_point_in_text_field(int32_t pointer_x, int32_t pointer_y) {
@@ -586,6 +613,18 @@ void keyboard_controller_step(struct keyboard_controller *controller, float delt
     float bloom_rate = in_bloom ? 12.0f : 9.0f;
     controller->bloom_progress +=
         (bloom_target - controller->bloom_progress) * fminf(1.0f, clamped_delta_seconds * bloom_rate);
+
+    const float press_easing = 1.0f - expf(-24.0f * clamped_delta_seconds);
+    for (int32_t sector = 0; sector < (int32_t)KEYBOARD_SECTOR_COUNT; sector++) {
+        bool held = controller->pointer_active && controller->interaction_state == KEYBOARD_STATE_RIM_GLIDE &&
+                    sector == controller->active_sector_index;
+        controller->sector_travel[sector] += ((held ? 1.0f : 0.0f) - controller->sector_travel[sector]) * press_easing;
+    }
+    for (enum keyboard_utility_id key = KEYBOARD_UTIL_MODE; key <= KEYBOARD_UTIL_CONFIRM; key++) {
+        bool held = controller->pointer_active && controller->interaction_state == KEYBOARD_STATE_UTILITY_HOLD &&
+                    key == controller->pressed_utility;
+        controller->utility_travel[key] += ((held ? 1.0f : 0.0f) - controller->utility_travel[key]) * press_easing;
+    }
 
     if (controller->transition_flash > 0.0f) {
         controller->transition_flash =

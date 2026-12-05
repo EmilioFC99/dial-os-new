@@ -242,9 +242,10 @@ static void test_two_stage_backspace_and_validation(void) {
     TEST_ASSERT_TRUE(controller.status.is_alert);
     TEST_ASSERT_EQ_STR("NAME ALREADY EXISTS", controller.status.message);
 
-    /* Confirm is blocked while invalid */
-    send_touch(&controller, TOUCH_EVENT_DOWN, 180, 188);
-    send_touch(&controller, TOUCH_EVENT_UP, 180, 188);
+    /* The raised confirm face accepts a touch along its upper edge. */
+    send_touch(&controller, TOUCH_EVENT_DOWN, 180, 170);
+    TEST_ASSERT_EQ_U32(KEYBOARD_UTIL_CONFIRM, controller.pressed_utility);
+    send_touch(&controller, TOUCH_EVENT_UP, 180, 170);
     TEST_ASSERT_EQ_U32(0u, capture.confirm_count);
     TEST_ASSERT_TRUE(controller.active);
 

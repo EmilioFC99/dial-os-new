@@ -16,6 +16,9 @@
 
 #define KEYBOARD_DIAL_CENTER_X 180.0f
 #define KEYBOARD_DIAL_CENTER_Y 180.0f
+#define KEYBOARD_KEY_HEIGHT_PX 4.5f
+#define KEYBOARD_CONFIRM_HEIGHT_PX (1.25f * KEYBOARD_KEY_HEIGHT_PX)
+#define KEYBOARD_RELIEF_SLOPE 0.82f
 #define KEYBOARD_UTILITY_CENTER_X 180.0f
 #define KEYBOARD_UTILITY_CENTER_Y 200.0f
 #define KEYBOARD_BLOOM_CENTER_X 180.0f
@@ -166,6 +169,8 @@ struct keyboard_controller {
     int32_t hovered_key_index;
     char diacritic_base_letter;
     enum keyboard_utility_id pressed_utility;
+    float sector_travel[KEYBOARD_SECTOR_COUNT];
+    float utility_travel[KEYBOARD_UTIL_CONFIRM + 1];
 
     bool password_revealed;
     size_t password_reveal_codepoint_index;

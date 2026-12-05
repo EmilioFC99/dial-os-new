@@ -415,9 +415,40 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
     }
 }
 
+struct key_projection {
+    float scale;
+    float vertical_offset;
+};
+
+static struct key_projection project_key(float rest_height, float travel) {
+    float height = rest_height * (1.0f - 0.82f * travel);
+    return (struct key_projection){PERSPECTIVE_FOCAL_PX / (PERSPECTIVE_FOCAL_PX - height),
+                                   -height * KEYBOARD_RELIEF_SLOPE};
+}
+
+static struct point_2d key_face_point(struct key_projection plane, float x, float y) {
+    return (struct point_2d){
+        KEYBOARD_DIAL_CENTER_X + (x - KEYBOARD_DIAL_CENTER_X) * plane.scale,
+        KEYBOARD_DIAL_CENTER_Y + (y - KEYBOARD_DIAL_CENTER_Y + plane.vertical_offset) * plane.scale
+    };
+}
+
+static void draw_key_wall(const struct framebuffer_surface *surface, struct point_2d start,
+                          struct point_2d end, struct point_2d top_start, struct point_2d top_end,
+                          const struct appearance_palette *palette) {
+    float horizontal = end.x - start.x;
+    float vertical = end.y - start.y;
+    if (horizontal * (top_start.y - start.y) <= vertical * (top_start.x - start.x)) return;
+    bool lit = horizontal < 0 && 15.0f * horizontal * horizontal > vertical * vertical;
+    uint32_t color = lit ? palette->key_wall : palette->key_shadow;
+    struct point_2d wall[] = {start, end, top_end, top_start};
+    render_draw_filled_convex_polygon_fast(surface, wall, 4, color, 1);
+}
+
 static void draw_sector(const struct framebuffer_surface *surface, float center_x, float center_y,
                         float inner, float outer, float start, float end, uint32_t fill,
-                        float opacity, uint32_t outline, float outline_opacity) {
+                        float opacity, uint32_t outline, float outline_opacity,
+                        const struct key_projection *plane, const struct appearance_palette *palette) {
     /* Short chords keep the curve within a fraction of a pixel of the physical radius. */
     const float max_chord_radians = 0.10f;
     int32_t segments = (int32_t)ceilf((end - start) / max_chord_radians);
@@ -433,6 +464,17 @@ static void draw_sector(const struct framebuffer_surface *surface, float center_
             {center_x + outer * next_cosine, center_y + outer * next_sine},
             {center_x + inner * next_cosine, center_y + inner * next_sine}
         };
+        if (plane) {
+            struct point_2d top[4];
+            for (size_t corner = 0; corner < 4; corner++) {
+                top[corner] = key_face_point(*plane, corners[corner].x, corners[corner].y);
+            }
+            draw_key_wall(surface, corners[1], corners[2], top[1], top[2], palette);
+            draw_key_wall(surface, corners[3], corners[0], top[3], top[0], palette);
+            if (segment == 0) draw_key_wall(surface, corners[0], corners[1], top[0], top[1], palette);
+            if (segment + 1 == segments) draw_key_wall(surface, corners[2], corners[3], top[2], top[3], palette);
+            memcpy(corners, top, sizeof(corners));
+        }
         render_draw_filled_convex_polygon_fast(surface, corners, 4, fill, opacity);
         draw_outline(surface, corners[0].x, corners[0].y, corners[3].x, corners[3].y, outline, outline_opacity);
         draw_outline(surface, corners[1].x, corners[1].y, corners[2].x, corners[2].y, outline, outline_opacity);
@@ -468,19 +510,24 @@ static void draw_outer_sectors(const struct framebuffer_surface *surface,
 
         uint32_t fill_color = is_active ? palette->signal_highlight : palette->surface;
         uint32_t border_color = is_active ? palette->signal_highlight : palette->hairline_strong;
+        struct key_projection plane = project_key(KEYBOARD_KEY_HEIGHT_PX, controller->sector_travel[sector_index]);
         draw_sector(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y, inner_radius, outer_radius,
-                    start_rad, end_rad, fill_color, 1, border_color, 1);
+                    start_rad, end_rad, fill_color, 1, border_color, 1, &plane, palette);
+
+        struct point_2d center = key_face_point(plane, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y);
+        inner_radius *= plane.scale;
+        outer_radius *= plane.scale;
 
         float mid_rad = ((start_deg + end_deg) * 0.5f) * DEG_TO_RAD_FACTOR;
         float label_radius = (inner_radius + outer_radius) * 0.5f;
-        float label_x = KEYBOARD_DIAL_CENTER_X + label_radius * cosf(mid_rad);
-        float label_y = KEYBOARD_DIAL_CENTER_Y + label_radius * sinf(mid_rad);
+        float label_x = center.x + label_radius * cosf(mid_rad);
+        float label_y = center.y + label_radius * sinf(mid_rad);
 
         /* Detent notch on outer edge */
-        float notch_outer_x = KEYBOARD_DIAL_CENTER_X + (outer_radius - 2.0f) * cosf(mid_rad);
-        float notch_outer_y = KEYBOARD_DIAL_CENTER_Y + (outer_radius - 2.0f) * sinf(mid_rad);
-        float notch_inner_x = KEYBOARD_DIAL_CENTER_X + (outer_radius - 6.0f) * cosf(mid_rad);
-        float notch_inner_y = KEYBOARD_DIAL_CENTER_Y + (outer_radius - 6.0f) * sinf(mid_rad);
+        float notch_outer_x = center.x + (outer_radius - 1.0f) * cosf(mid_rad);
+        float notch_outer_y = center.y + (outer_radius - 1.0f) * sinf(mid_rad);
+        float notch_inner_x = center.x + (outer_radius - 3.0f) * cosf(mid_rad);
+        float notch_inner_y = center.y + (outer_radius - 3.0f) * sinf(mid_rad);
         render_draw_line_aa(surface, notch_outer_x, notch_outer_y, notch_inner_x, notch_inner_y, 1.3f, is_active ? palette->signal_highlight : palette->hairline_strong, 0.90f);
 
         const char *sector_label = keyboard_get_sector_label(controller->page, sector_index);
@@ -489,12 +536,12 @@ static void draw_outer_sectors(const struct framebuffer_surface *surface,
 
         if (is_active) {
             float tip_radius = inner_radius - 6.0f;
-            float tip_x = KEYBOARD_DIAL_CENTER_X + tip_radius * cosf(mid_rad);
-            float tip_y = KEYBOARD_DIAL_CENTER_Y + tip_radius * sinf(mid_rad);
+            float tip_x = center.x + tip_radius * cosf(mid_rad);
+            float tip_y = center.y + tip_radius * sinf(mid_rad);
             float perp_x = -sinf(mid_rad) * 4.0f;
             float perp_y = cosf(mid_rad) * 4.0f;
-            float base_x = KEYBOARD_DIAL_CENTER_X + (inner_radius - 1.0f) * cosf(mid_rad);
-            float base_y = KEYBOARD_DIAL_CENTER_Y + (inner_radius - 1.0f) * sinf(mid_rad);
+            float base_x = center.x + (inner_radius - 1.0f) * cosf(mid_rad);
+            float base_y = center.y + (inner_radius - 1.0f) * sinf(mid_rad);
             render_draw_line_aa(surface, tip_x, tip_y, base_x + perp_x, base_y + perp_y, 1.3f, palette->signal_highlight, 0.95f);
             render_draw_line_aa(surface, tip_x, tip_y, base_x - perp_x, base_y - perp_y, 1.3f, palette->signal_highlight, 0.95f);
 
@@ -600,12 +647,14 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
         }
         float start_angle = QUADS[quadrant_index].start_deg * DEG_TO_RAD_FACTOR;
         float end_angle = QUADS[quadrant_index].end_deg * DEG_TO_RAD_FACTOR;
+        struct key_projection plane = project_key(KEYBOARD_KEY_HEIGHT_PX, controller->utility_travel[QUADS[quadrant_index].id]);
         draw_sector(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
                     KEYBOARD_UTILITY_INNER_RADIUS, KEYBOARD_UTILITY_OUTER_RADIUS, start_angle,
-                    end_angle, fill_color, fill_alpha, border_color, 1);
+                    end_angle, fill_color, fill_alpha, border_color, 1, &plane, palette);
 
-        float icon_x = QUADS[quadrant_index].icon_x;
-        float icon_y = QUADS[quadrant_index].icon_y;
+        struct point_2d icon = key_face_point(plane, QUADS[quadrant_index].icon_x, QUADS[quadrant_index].icon_y);
+        float icon_x = icon.x;
+        float icon_y = icon.y;
         if (QUADS[quadrant_index].id == KEYBOARD_UTIL_MODE) {
             bool alphabet = controller->page == KEYBOARD_PAGE_ABC;
             render_draw_stroked_rect_alpha(surface, icon_x - 15, icon_y - 12, 30, 14, 1, palette->hairline_strong, 1);
@@ -652,9 +701,22 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
     }
 
     /* Center 45-degree Confirm octagon */
-    float half_size = KEYBOARD_CONFIRM_HALF_SIZE;
-    float confirm_left_x = KEYBOARD_UTILITY_CENTER_X - half_size;
-    float confirm_top_y = KEYBOARD_UTILITY_CENTER_Y - half_size;
+    struct key_projection confirm = project_key(KEYBOARD_CONFIRM_HEIGHT_PX, controller->utility_travel[KEYBOARD_UTIL_CONFIRM]);
+    struct point_2d center = key_face_point(confirm, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y);
+    const float radius = KEYBOARD_CONFIRM_HALF_SIZE, inset = radius - KEYBOARD_CONFIRM_CHAMFER;
+    const struct point_2d offsets[] = {
+        {-inset,-radius},{inset,-radius},{radius,-inset},{radius,inset},
+        {inset,radius},{-inset,radius},{-radius,inset},{-radius,-inset}
+    };
+    for (size_t edge = 0; edge < 8; edge++) {
+        struct point_2d start = {KEYBOARD_UTILITY_CENTER_X + offsets[edge].x, KEYBOARD_UTILITY_CENTER_Y + offsets[edge].y};
+        struct point_2d end = {KEYBOARD_UTILITY_CENTER_X + offsets[(edge+1)%8].x, KEYBOARD_UTILITY_CENTER_Y + offsets[(edge+1)%8].y};
+        draw_key_wall(surface, start, end, key_face_point(confirm, start.x, start.y),
+                      key_face_point(confirm, end.x, end.y), palette);
+    }
+    float half_size = radius * confirm.scale;
+    float confirm_left_x = center.x - half_size;
+    float confirm_top_y = center.y - half_size;
     bool confirm_valid = controller->status.is_valid;
     uint32_t confirm_fill = confirm_valid ? palette->signal_highlight : palette->surface;
     uint32_t confirm_ink = confirm_valid ? palette->signal_highlight_ink : palette->ink_secondary;
@@ -667,10 +729,10 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
                                                        : palette->hairline_strong,
                                          0.95f);
     /* Checkmark glyph */
-    render_draw_line_aa(surface, KEYBOARD_UTILITY_CENTER_X - 9.0f, KEYBOARD_UTILITY_CENTER_Y + 1.0f,
-                          KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f, 1.3f, confirm_ink, 1.0f);
-    render_draw_line_aa(surface, KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f,
-                          KEYBOARD_UTILITY_CENTER_X + 10.0f, KEYBOARD_UTILITY_CENTER_Y - 6.0f, 1.3f, confirm_ink, 1.0f);
+    render_draw_line_aa(surface, center.x - 9.0f, center.y + 1.0f,
+                          center.x - 2.0f, center.y + 8.0f, 1.3f, confirm_ink, 1.0f);
+    render_draw_line_aa(surface, center.x - 2.0f, center.y + 8.0f,
+                          center.x + 10.0f, center.y - 6.0f, 1.3f, confirm_ink, 1.0f);
 }
 
 static void draw_double_chevron(const struct framebuffer_surface *surface, float center_x,
@@ -744,7 +806,7 @@ static void draw_cursor_trackpad_overlay(const struct framebuffer_surface *surfa
         float opacity = cardinal ? 0.92f : 0.35f;
         draw_sector(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y,
                     169 - half_width, 169 + half_width, start_angle, start_angle + pitch * 0.65f,
-                    color, opacity, color, opacity);
+                    color, opacity, color, opacity, NULL, palette);
     }
 }
 
