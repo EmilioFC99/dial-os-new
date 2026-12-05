@@ -202,7 +202,6 @@ struct keyboard_controller {
 
     float background_carriage_position;
     float background_carriage_target;
-    float background_shift_lift;
     float background_strike_impulse;
     int32_t background_strike_direction;
     float background_finger_press;

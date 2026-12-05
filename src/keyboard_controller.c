@@ -623,17 +623,6 @@ void keyboard_controller_step(struct keyboard_controller *controller, float delt
     controller->background_carriage_position +=
         (controller->background_carriage_target - controller->background_carriage_position) *
         fminf(1.0f, clamped_delta_seconds * 14.0f);
-    float shift_lift_target = 0.0f;
-    if (controller->page == KEYBOARD_PAGE_ABC) {
-        if (controller->shift_state == KEYBOARD_SHIFT_ONESHOT) {
-            shift_lift_target = 0.55f;
-        } else if (controller->shift_state == KEYBOARD_SHIFT_CAPS) {
-            shift_lift_target = 1.0f;
-        }
-    }
-    controller->background_shift_lift +=
-        (shift_lift_target - controller->background_shift_lift) *
-        fminf(1.0f, clamped_delta_seconds * 12.0f);
     if (controller->background_strike_impulse > 0.0f) {
         controller->background_strike_impulse =
             fmaxf(0.0f, controller->background_strike_impulse - clamped_delta_seconds * 5.0f);

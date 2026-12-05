@@ -439,14 +439,6 @@ static void test_empty_backspace_jitter_cap_and_gap_bloom(void) {
     TEST_ASSERT_EQ_U32(KEYBOARD_EMPTY_BKSP_JITTER_MAX_COUNT,
                        controller.empty_backspace_jitter_count);
 
-    /* Shift raises background_shift_lift smoothly */
-    send_touch(&controller, TOUCH_EVENT_DOWN, 224, 144);
-    send_touch(&controller, TOUCH_EVENT_UP, 224, 144);
-    for (int step_index = 0; step_index < 10; step_index++) {
-        keyboard_controller_step(&controller, 0.05f);
-    }
-    TEST_ASSERT_TRUE(controller.background_shift_lift > 0.5f);
-
     /* Gap-absorbing bloom hit-testing: point in gap between key 0 and key 1 selects nearest */
     int32_t s0_x = 0, s0_y = 0;
     sector_center_coords(0, &s0_x, &s0_y);

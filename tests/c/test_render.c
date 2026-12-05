@@ -1091,6 +1091,38 @@ static uint32_t keyboard_region_signature(const struct keyboard_controller *cont
     return signature;
 }
 
+static void test_keyboard_clean_background_across_shift(void) {
+    static uint32_t pixels[SCREEN_HEIGHT * SCREEN_WIDTH];
+    static uint32_t reference[SCREEN_HEIGHT * SCREEN_WIDTH];
+    struct framebuffer_surface surface = {.pixels = pixels, .stride_pixels = SCREEN_WIDTH};
+    struct framebuffer_surface tile = {.pixels = reference, .stride_pixels = SCREEN_WIDTH};
+    struct keyboard_controller keyboard;
+    keyboard_controller_initialize(&keyboard);
+    struct keyboard_config config = {.max_length = 48u};
+    keyboard_controller_open(&keyboard, &config);
+    keyboard.entry_progress = 1.0f;
+    const enum keyboard_shift_state shifts[] = {
+        KEYBOARD_SHIFT_LOWER, KEYBOARD_SHIFT_ONESHOT, KEYBOARD_SHIFT_CAPS, KEYBOARD_SHIFT_LOWER
+    };
+    for (int32_t mode = APPEARANCE_MODE_DARK; mode <= APPEARANCE_MODE_LIGHT; mode++) {
+        const struct appearance_palette *palette = theme_get_palette(mode);
+        render_fill_canvas(&tile, palette->canvas);
+        render_draw_filled_rect_alpha(&tile, 97, 108.5f, 22, 15, palette->surface, 0.42f);
+        render_draw_line_fast(&tile, 97, 108.5f, 119, 108.5f, palette->hairline_strong, 0.55f);
+        for (size_t phase = 0; phase < sizeof(shifts) / sizeof(shifts[0]); phase++) {
+            keyboard.shift_state = shifts[phase];
+            for (int32_t frame = 0; frame < 12; frame++) {
+                keyboard_controller_step(&keyboard, 0.05f);
+                render_draw_keyboard_frame(&surface, &keyboard, mode);
+                for (uint32_t row = 109; row <= 122; row++) {
+                    size_t start = render_map_coordinate_180(row) * SCREEN_WIDTH + render_map_coordinate_180(117);
+                    TEST_ASSERT_TRUE(memcmp(pixels + start, reference + start, 19 * sizeof(*pixels)) == 0);
+                }
+            }
+        }
+    }
+}
+
 static void test_keyboard_control_polarity(void) {
     struct keyboard_controller controller;
     keyboard_controller_initialize(&controller);
@@ -1272,7 +1304,6 @@ static void test_keyboard_screens_dark_and_light(void) {
     controller.back_swipe_progress = 0.0f;
     controller.interaction_state = KEYBOARD_STATE_CURSOR_SCRUB;
     controller.shift_state = KEYBOARD_SHIFT_CAPS;
-    controller.background_shift_lift = 1.0f;
     controller.cursor_codepoint_index = 4u;
     controller.status.is_alert = true;
     snprintf(controller.status.message, sizeof(controller.status.message), "NAME ALREADY EXISTS");
@@ -1806,6 +1837,7 @@ void run_render_tests(void) {
     RUN_TEST(test_span_optimized_rect_and_circle_parity);
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_qol_visual_invariants);
+    RUN_TEST(test_keyboard_clean_background_across_shift);
     RUN_TEST(test_keyboard_control_polarity);
     RUN_TEST(test_keyboard_group_label_and_checkmark_edges);
     RUN_TEST(test_keyboard_letter_spacing_and_scroll);

@@ -16,6 +16,8 @@
 #define SWITCH_TAPE_PITCH_Y 32.0f
 #define SWITCH_TAPE_CAP_WIDTH 22.0f
 #define SWITCH_TAPE_CAP_HEIGHT 15.0f
+#define SWITCH_TAPE_FACE_ALPHA 0.42f
+#define SWITCH_TAPE_OUTLINE_ALPHA 0.55f
 #define SWITCH_TAPE_ORIGIN_Y 116.0f
 #define SWITCH_TAPE_ROWS 5
 #define SWITCH_TAPE_COLS 13
@@ -82,13 +84,7 @@ static void draw_switch_tape_background(const struct framebuffer_surface *surfac
     float whole_shift = floorf(carriage_position);
     float fractional_shift = carriage_position - whole_shift;
     float scroll_offset_x = -fractional_shift * SWITCH_TAPE_PITCH_X;
-    int32_t base_column_index = (int32_t)whole_shift;
-
-    float shift_lift = render_clamp_f32(controller->background_shift_lift, 0.0f, 1.0f);
-    bool is_caps_lock = (controller->page == KEYBOARD_PAGE_ABC &&
-                         controller->shift_state == KEYBOARD_SHIFT_CAPS);
     float finger_press = render_clamp_f32(controller->background_finger_press, 0.0f, 1.0f);
-    float strike_impulse = render_clamp_f32(controller->background_strike_impulse, 0.0f, 1.0f);
     float pointer_px_x = (float)controller->pointer_current_x;
     float pointer_px_y = (float)controller->pointer_current_y;
 
@@ -126,65 +122,12 @@ static void draw_switch_tape_background(const struct framebuffer_surface *surfac
                 }
             }
 
-            /* Socket base plate */
-            float socket_alpha = 0.22f * feather_alpha;
-            if (strike_impulse > 0.02f && fabsf(delta_center_x) < 28.0f) {
-                socket_alpha += 0.14f * strike_impulse * feather_alpha;
-            }
-            render_draw_filled_rect_alpha(surface, cap_left_x, cap_top_y + depression_px,
-                                          SWITCH_TAPE_CAP_WIDTH, SWITCH_TAPE_CAP_HEIGHT,
-                                          palette->surface, socket_alpha);
-            draw_keycap_outline(surface, cap_left_x, cap_top_y + depression_px, palette->hairline,
-                                0.36f * feather_alpha);
-
-            /* Deterministic 5-bit inner punch pips on resting sockets */
-            int32_t logical_column = column_index + base_column_index;
-            uint32_t pattern_hash =
-                (uint32_t)(((uint32_t)logical_column * 73856093u) ^ ((uint32_t)row_index * 19349663u)) & 0x1Fu;
-            if (shift_lift < 0.15f) {
-                for (uint32_t pip_index = 0u; pip_index < 5u; pip_index++) {
-                    if ((pattern_hash & (1u << pip_index)) != 0u) {
-                        float pip_x = cap_left_x + 3.0f + (float)pip_index * 4.0f;
-                        float pip_y = cap_top_y + SWITCH_TAPE_CAP_HEIGHT * 0.5f - 1.0f + depression_px;
-                        render_draw_filled_rect_alpha(surface, pip_x, pip_y, 2.0f, 2.0f,
-                                                      palette->hairline_strong,
-                                                      0.45f * feather_alpha);
-                    }
-                }
-            }
-
-            /* 3D extruded Shift keycaps with canvas occlusion */
-            if (shift_lift > 0.02f) {
-                float lift_px = 4.0f * shift_lift;
-                float top_y = cap_top_y - lift_px + depression_px;
-                /* Occlude socket beneath the raised keycap face and front skirt */
-                render_draw_filled_rect_alpha(surface, cap_left_x, top_y, SWITCH_TAPE_CAP_WIDTH,
-                                              SWITCH_TAPE_CAP_HEIGHT + lift_px, palette->canvas,
-                                              0.92f * feather_alpha);
-                /* Raised face */
-                render_draw_filled_rect_alpha(surface, cap_left_x, top_y, SWITCH_TAPE_CAP_WIDTH,
-                                              SWITCH_TAPE_CAP_HEIGHT, palette->surface,
-                                              0.42f * feather_alpha);
-                draw_keycap_outline(surface, cap_left_x, top_y, palette->hairline_strong,
-                                    0.55f * feather_alpha);
-                /* Clean 3-edge front skirt */
-                float skirt_bottom_y = top_y + SWITCH_TAPE_CAP_HEIGHT + lift_px;
-                float skirt_top_y = top_y + SWITCH_TAPE_CAP_HEIGHT;
-                render_draw_line_fast(surface, cap_left_x, skirt_top_y, cap_left_x, skirt_bottom_y,
-                                      palette->hairline_strong, 0.55f * feather_alpha);
-                render_draw_line_fast(surface, cap_left_x + SWITCH_TAPE_CAP_WIDTH - 1.0f, skirt_top_y,
-                                      cap_left_x + SWITCH_TAPE_CAP_WIDTH - 1.0f, skirt_bottom_y,
-                                      palette->hairline_strong, 0.55f * feather_alpha);
-                render_draw_line_fast(surface, cap_left_x, skirt_bottom_y,
-                                      cap_left_x + SWITCH_TAPE_CAP_WIDTH - 1.0f, skirt_bottom_y,
-                                      palette->hairline_strong, 0.60f * feather_alpha);
-                if (is_caps_lock && lift_px >= 2.5f) {
-                    float collar_y = skirt_top_y + lift_px * 0.5f;
-                    render_draw_line_fast(surface, cap_left_x + 1.0f, collar_y,
-                                          cap_left_x + SWITCH_TAPE_CAP_WIDTH - 2.0f, collar_y,
-                                          palette->telemetry_cyan, 0.50f * feather_alpha);
-                }
-            }
+            float tile_top = cap_top_y + depression_px;
+            render_draw_filled_rect_alpha(surface, cap_left_x, tile_top, SWITCH_TAPE_CAP_WIDTH,
+                                          SWITCH_TAPE_CAP_HEIGHT, palette->surface,
+                                          SWITCH_TAPE_FACE_ALPHA * feather_alpha);
+            draw_keycap_outline(surface, cap_left_x, tile_top, palette->hairline_strong,
+                                SWITCH_TAPE_OUTLINE_ALPHA * feather_alpha);
         }
     }
 }
