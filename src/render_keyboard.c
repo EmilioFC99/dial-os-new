@@ -25,6 +25,8 @@
 #define TOP_DOME_DIVIDER_Y 103.0f
 #define MICRO_OLED_LEFT_X 70.0f
 #define MICRO_OLED_TOP_Y 45.0f
+#define TEXT_FIELD_LETTER_GAP_PX 2
+#define TEXT_FIELD_LEFT_INSET_PX 16
 #define CARET_LOOKAHEAD_PX 18.0f
 #define MICRO_OLED_WIDTH 220.0f
 #define MICRO_OLED_HEIGHT 36.0f
@@ -214,11 +216,36 @@ static size_t build_display_text(const struct keyboard_controller *controller,
     return cursor_offset;
 }
 
+static int32_t edit_letter_advance(const char *text, size_t *offset) {
+    uint32_t codepoint = font_atlas_decode_utf8_next(text, offset);
+    const struct bitmap_glyph *glyph = font_atlas_lookup_glyph(font_atlas_get(FONT_STYLE_MONO_13),
+                                                              codepoint);
+    return glyph ? glyph->advance_x + TEXT_FIELD_LETTER_GAP_PX : 0;
+}
+
+static void draw_edit_letters(const struct framebuffer_surface *surface, const char *text,
+                              float left, float baseline, float right, uint32_t ink, float alpha) {
+    size_t offset = 0;
+    while (text[offset]) {
+        size_t start = offset;
+        int32_t advance = edit_letter_advance(text, &offset);
+        if (left + advance - TEXT_FIELD_LETTER_GAP_PX > right) {
+            break;
+        }
+        char letter[5] = {0}; /* Four UTF-8 bytes and the terminator. */
+        memcpy(letter, text + start, offset - start);
+        render_draw_text_clipped_alpha(surface, FONT_STYLE_MONO_13, letter, left, baseline,
+                                       TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, (int32_t)left - 1,
+                                       (int32_t)right, ink, alpha);
+        left += advance;
+    }
+}
+
 static void draw_edit_text(const struct framebuffer_surface *surface,
                            const struct keyboard_controller *controller,
                            const struct appearance_palette *palette, float left, float right,
                            uint32_t ink) {
-    char display_text[KEYBOARD_TEXT_CAPACITY];
+    char display_text[KEYBOARD_TEXT_CAPACITY + 1] = {0};
     size_t cursor_offset = build_display_text(controller, display_text);
     char keys[4][8];
     const char *preview = NULL;
@@ -230,20 +257,24 @@ static void draw_edit_text(const struct framebuffer_surface *surface,
     bool show_placeholder = display_text[0] == '\0' && !preview;
     char suffix_start = display_text[cursor_offset];
     display_text[cursor_offset] = '\0';
-    float prefix_width = font_atlas_measure_width(font_atlas_get(FONT_STYLE_MONO_13), display_text);
     float cursor_width = preview ? 14.0f : (at_tail ? 8.0f : 2.0f);
-    float scroll = fmaxf(0.0f, prefix_width + CARET_LOOKAHEAD_PX +
-                                   (preview ? cursor_width : 0.0f) - (right - left));
-    float cursor_x = left + prefix_width - scroll;
+    int32_t prefix_width = 0;
+    for (size_t offset = 0; display_text[offset];) {
+        prefix_width += edit_letter_advance(display_text, &offset);
+    }
+    /* Pan by whole glyphs so clipping cannot turn the leading M into a V. */
+    float available = right - left - CARET_LOOKAHEAD_PX - (preview ? cursor_width : 0);
+    size_t first_visible = 0;
+    while (prefix_width > available && display_text[first_visible]) {
+        prefix_width -= edit_letter_advance(display_text, &first_visible);
+    }
+    float cursor_x = left + prefix_width;
     float baseline = MICRO_OLED_TOP_Y + MICRO_OLED_HEIGHT * 0.5f;
-    render_draw_text_clipped_alpha(surface, FONT_STYLE_MONO_13, display_text, left - scroll,
-                                   baseline, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE,
-                                   (int32_t)left, (int32_t)right, ink, 1.0f);
+    draw_edit_letters(surface, display_text + first_visible, left, baseline, right, ink, 1);
     display_text[cursor_offset] = suffix_start;
     const char *suffix = show_placeholder ? controller->placeholder : display_text + cursor_offset;
-    render_draw_text_clipped_alpha(surface, FONT_STYLE_MONO_13, suffix, cursor_x + cursor_width + 2,
-                                   baseline, TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE,
-                                   (int32_t)left, (int32_t)right, ink, show_placeholder ? 0.6f : 1.0f);
+    draw_edit_letters(surface, suffix, cursor_x + cursor_width + 2, baseline, right, ink,
+                      show_placeholder ? 0.6f : 1.0f);
     bool scrubbing = controller->interaction_state == KEYBOARD_STATE_CURSOR_SCRUB;
     if (preview || scrubbing || fmodf(controller->elapsed_seconds, 1.0f) < 0.65f) {
         render_draw_filled_rect_alpha(surface, cursor_x, baseline - 9.0f, cursor_width, 18.0f,
@@ -338,7 +369,7 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
         text_clip_right_x = chip_left_x - 6.0f;
     }
 
-    draw_edit_text(surface, controller, palette, box_left_x + 14, text_clip_right_x, ink);
+    draw_edit_text(surface, controller, palette, box_left_x + TEXT_FIELD_LEFT_INSET_PX, text_clip_right_x, ink);
 
     /* Top telemetry strip (alerts render here, never bottom toasts) */
     if (controller->toast_active || controller->status.is_alert) {
@@ -444,18 +475,7 @@ static void draw_outer_sectors(const struct framebuffer_surface *surface,
                                   palette->signal_highlight, 0.95f);
             render_draw_line_fast(surface, tip_x, tip_y, base_x - perp_x, base_y - perp_y,
                                   palette->signal_highlight, 0.95f);
-            /* Dashed wireframe leader toward center bloom */
-            float leader_end_x = KEYBOARD_BLOOM_CENTER_X + 54.0f * cosf(mid_rad);
-            float leader_end_y = KEYBOARD_BLOOM_CENTER_Y + 54.0f * sinf(mid_rad);
-            for (int32_t segment_index = 0; segment_index < 4; segment_index++) {
-                float segment_start = (float)segment_index * 0.25f;
-                float segment_end = segment_start + 0.14f;
-                render_draw_line_fast(
-                    surface, render_lerp_f32(tip_x, leader_end_x, segment_start),
-                    render_lerp_f32(tip_y, leader_end_y, segment_start),
-                    render_lerp_f32(tip_x, leader_end_x, segment_end),
-                    render_lerp_f32(tip_y, leader_end_y, segment_end), palette->telemetry_cyan, 0.75f);
-            }
+
         }
     }
 }
@@ -784,16 +804,18 @@ static void draw_active_bloom(const struct framebuffer_surface *surface,
         render_draw_text_alpha(surface, FONT_STYLE_MONO_18, keys[key_index], center_x, center_y,
                                TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, ink_color, 1.0f);
 
-        if (controller->page == KEYBOARD_PAGE_ABC && controller->diacritic_base_letter == '\0' &&
-            keyboard_has_diacritics(keys[key_index][0])) {
+        bool supports_accents = controller->page == KEYBOARD_PAGE_ABC &&
+                                controller->diacritic_base_letter == '\0' &&
+                                keyboard_has_diacritics(keys[key_index][0]);
+        if (supports_accents) {
             render_draw_filled_circle_aa(surface, draw_x + draw_w - 7.0f, draw_y + 7.0f, 2.0f,
                                          is_hovered ? palette->signal_highlight_ink
                                                     : palette->telemetry_cyan,
                                          0.90f);
         }
 
-        if (is_hovered && controller->diacritic_hold_seconds >= KEYBOARD_DIACRITIC_CHARGE_START_SECONDS &&
-            controller->diacritic_base_letter == '\0') {
+        if (supports_accents && is_hovered &&
+            controller->diacritic_hold_seconds >= KEYBOARD_DIACRITIC_CHARGE_START_SECONDS) {
             float charge_ratio = render_clamp_f32(
                 (controller->diacritic_hold_seconds - KEYBOARD_DIACRITIC_CHARGE_START_SECONDS) /
                     (KEYBOARD_DIACRITIC_HOLD_SECONDS - KEYBOARD_DIACRITIC_CHARGE_START_SECONDS),
@@ -802,12 +824,12 @@ static void draw_active_bloom(const struct framebuffer_surface *surface,
             uint32_t lit = (uint32_t)lroundf(charge_ratio * (float)cells);
             float bar_start_x = draw_x + 6.0f;
             float cell_step = (draw_w - 12.0f) / (float)cells;
-            for (uint32_t cell_idx = 0u; cell_idx < cells; cell_idx++) {
-                render_draw_filled_rect_alpha(surface, bar_start_x + (float)cell_idx * cell_step,
-                                              draw_y + draw_h - 6.0f, cell_step - 1.5f, 3.0f,
-                                              (cell_idx < lit) ? palette->telemetry_cyan
+            for (uint32_t cell_index = 0u; cell_index < cells; cell_index++) {
+                render_draw_filled_rect_alpha(surface, bar_start_x + (float)cell_index * cell_step,
+                                              draw_y + 3.0f, cell_step - 1.5f, 3.0f,
+                                              (cell_index < lit) ? palette->telemetry_cyan
                                                                : palette->hairline,
-                                              (cell_idx < lit) ? 0.98f : 0.45f);
+                                              (cell_index < lit) ? 0.98f : 0.45f);
             }
         }
     }

@@ -1187,5 +1187,5 @@ const char *keyboard_get_mode_badge_text(const struct keyboard_controller *contr
 }
 
 bool keyboard_has_diacritics(char base_letter) {
-    return find_diacritic_entry(base_letter) != NULL;
+    return find_diacritic_entry((char)toupper((unsigned char)base_letter)) != NULL;
 }

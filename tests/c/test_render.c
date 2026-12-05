@@ -1103,6 +1103,48 @@ static void test_keyboard_control_polarity(void) {
     TEST_ASSERT_EQ_U32(palette->signal_highlight, keyboard_region_signature(&controller, 44, 170, 1, 1));
 }
 
+static void test_keyboard_letter_spacing_and_scroll(void) {
+    struct keyboard_controller controller;
+    keyboard_controller_initialize(&controller);
+    struct keyboard_config config = {.initial_text = "M", .max_length = 48u};
+    keyboard_controller_open(&controller, &config);
+    const struct bitmap_glyph *letter = font_atlas_lookup_glyph(font_atlas_get(FONT_STYLE_MONO_13), 'M');
+    uint32_t first = keyboard_region_signature(&controller, 86, 54, letter->advance_x, 18);
+    snprintf(controller.text, sizeof(controller.text), "MM");
+    controller.cursor_codepoint_index = 2;
+    TEST_ASSERT_EQ_U32(first, keyboard_region_signature(&controller, 86 + letter->advance_x + 2,
+                                                        54, letter->advance_x, 18));
+    memset(controller.text, 'M', 32);
+    controller.text[32] = '\0';
+    controller.cursor_codepoint_index = 32;
+    TEST_ASSERT_EQ_U32(first, keyboard_region_signature(&controller, 86, 54, letter->advance_x, 18));
+}
+
+static void test_keyboard_accent_progress_and_group_gap(void) {
+    struct keyboard_controller controller;
+    keyboard_controller_initialize(&controller);
+    struct keyboard_config config = {.max_length = 48u};
+    keyboard_controller_open(&controller, &config);
+    controller.entry_progress = controller.bloom_progress = 1;
+    controller.interaction_state = KEYBOARD_STATE_STICKY_BLOOM;
+    controller.active_sector_index = 7;
+    uint32_t gap = keyboard_region_signature(&controller, 82, 167, 19, 15);
+    controller.active_sector_index = 0;
+    TEST_ASSERT_EQ_U32(gap, keyboard_region_signature(&controller, 82, 167, 19, 15));
+    controller.hovered_key_index = 0;
+    controller.interaction_state = KEYBOARD_STATE_SLIDE_HOVER;
+    struct keyboard_rect keys[4];
+    keyboard_get_bloom_rects(3, keys);
+    uint32_t left = (uint32_t)keys[0].x + 7;
+    uint32_t top = (uint32_t)keys[0].y + 2;
+    uint32_t bottom = (uint32_t)(keys[0].y + keys[0].height) - 8;
+    uint32_t top_before = keyboard_region_signature(&controller, left, top, 32, 7);
+    uint32_t bottom_before = keyboard_region_signature(&controller, left, bottom, 32, 7);
+    controller.diacritic_hold_seconds = KEYBOARD_DIACRITIC_HOLD_SECONDS - 0.01f;
+    TEST_ASSERT_TRUE(top_before != keyboard_region_signature(&controller, left, top, 32, 7));
+    TEST_ASSERT_EQ_U32(bottom_before, keyboard_region_signature(&controller, left, bottom, 32, 7));
+}
+
 static void test_keyboard_long_text_caret(void) {
     struct keyboard_controller controller;
     keyboard_controller_initialize(&controller);
@@ -1723,6 +1765,8 @@ void run_render_tests(void) {
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_qol_visual_invariants);
     RUN_TEST(test_keyboard_control_polarity);
+    RUN_TEST(test_keyboard_letter_spacing_and_scroll);
+    RUN_TEST(test_keyboard_accent_progress_and_group_gap);
     RUN_TEST(test_keyboard_long_text_caret);
     RUN_TEST(test_keyboard_edit_feedback);
     RUN_TEST(test_keyboard_screens_dark_and_light);
