@@ -368,6 +368,7 @@ static void render_home_screen(struct app_runtime *runtime) {
         return;
     }
     if (runtime->keyboard.active) {
+        runtime->perf_window_keyboard_frames++;
         render_draw_keyboard_frame(&surface, &runtime->keyboard, runtime->appearance_mode);
     } else if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
         render_draw_now_playing_frame(&surface, &runtime->now_playing, &runtime->library_covers,
@@ -398,6 +399,7 @@ static void render_home_screen(struct app_runtime *runtime) {
 static void reset_perf_window(struct app_runtime *runtime, uint64_t now_ns) {
     runtime->perf_window_start_ns = now_ns;
     runtime->perf_window_frames = 0u;
+    runtime->perf_window_keyboard_frames = 0u;
     runtime->perf_window_total_frame_ms = 0u;
     runtime->perf_window_max_frame_ms = 0u;
     runtime->perf_window_max_tick_ms = 0u;
@@ -2063,7 +2065,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                 logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "PERF",
                                 "home frames=%u fps_x10=%u avg_ms=%u max_ms=%u tick_max_ms=%u "
                                 "slow_frames=%u screen=%d view=%d cov_ram=%u cov_disk=%u "
-                                "cov_dec=%u cov_max_ms=%u bat=%u vol=%u",
+                                "cov_dec=%u cov_max_ms=%u bat=%u vol=%u keyboard_frames=%u",
                                 (unsigned)runtime->perf_window_frames, (unsigned)fps_x10,
                                 (unsigned)avg_ms, (unsigned)runtime->perf_window_max_frame_ms,
                                 (unsigned)runtime->perf_window_max_tick_ms,
@@ -2072,7 +2074,8 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 (unsigned)cov_ram_hits, (unsigned)cov_disk_hits,
                                 (unsigned)cov_decodes, (unsigned)cov_max_ms,
                                 (unsigned)runtime->hardware.battery_percent,
-                                (unsigned)runtime->home.telemetry.volume_percent);
+                                (unsigned)runtime->home.telemetry.volume_percent,
+                                (unsigned)runtime->perf_window_keyboard_frames);
                 reset_perf_window(runtime, now_ns);
                 flush_runtime_logs(runtime, false);
             }
