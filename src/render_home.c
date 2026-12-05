@@ -9,7 +9,9 @@
 #include <string.h>
 
 #define LIBRARY_DISC_SEGMENTS 24u
-#define CUBE_LAYER1_SKIP_HALF_SIZE 110.0f
+#define CUBE_LAYER1_SKIP_HALF_SIZE 72.0f
+#define CUBE_FRONT_FILL_SKIP_HALF_SIZE 96.0f
+#define HOME_LIBRARY_DIVE_STAGE_FADE_END 0.22f
 
 #define HOME_TITLE_FADE_CUTOFF_SLOTS 0.48f
 #define HOME_TITLE_FADE_EXPONENT 1.5f
@@ -776,8 +778,11 @@ static void draw_glass_app_cube(const struct framebuffer_surface *surface,
             float focus_scale = render_lerp_f32(0.75f, 1.0f, layout->focus_weight);
             float facet_alpha = is_dark ? render_lerp_f32(0.055f, 0.135f, 1.0f - facing)
                                         : render_lerp_f32(0.16f, 0.36f, 1.0f - facing);
-            render_draw_filled_convex_polygon_fast(surface, quad, 4u, front_tint_color,
-                                                   effective_shell * facet_alpha * focus_scale);
+            if (layout->half_size <= CUBE_FRONT_FILL_SKIP_HALF_SIZE) {
+                render_draw_filled_convex_polygon_fast(
+                    surface, quad, 4u, front_tint_color,
+                    effective_shell * facet_alpha * focus_scale);
+            }
 
             if (facing > 0.55f && layout->half_size <= CUBE_LAYER1_SKIP_HALF_SIZE) {
                 float glare_alpha = is_dark ? (0.095f * layout->focus_weight + 0.04f)
@@ -818,9 +823,15 @@ static void draw_glass_app_cube(const struct framebuffer_surface *surface,
 
             for (uint32_t edge = 0u; edge < 4u; edge++) {
                 uint32_t next_edge = (edge + 1u) & 3u;
-                render_draw_line_aa(surface, quad[edge].x, quad[edge].y, quad[next_edge].x,
-                                    quad[next_edge].y, front_border_w, front_border_color,
-                                    effective_shell * front_border_alpha);
+                if (layout->half_size > CUBE_LAYER1_SKIP_HALF_SIZE) {
+                    render_draw_line_fast(surface, quad[edge].x, quad[edge].y, quad[next_edge].x,
+                                          quad[next_edge].y, front_border_color,
+                                          effective_shell * front_border_alpha);
+                } else {
+                    render_draw_line_aa(surface, quad[edge].x, quad[edge].y, quad[next_edge].x,
+                                        quad[next_edge].y, front_border_w, front_border_color,
+                                        effective_shell * front_border_alpha);
+                }
             }
         }
 
@@ -1531,8 +1542,11 @@ void render_draw_home_with_library_frame(const struct framebuffer_surface *surfa
 
     float entry_chrome =
         render_ease_out_cubic(render_normalize_range(snapshot->entry_progress, 0.10f, 0.90f));
+    float stage_fade_end =
+        (snapshot->launched_app_id == HOME_APP_LIBRARY) ? HOME_LIBRARY_DIVE_STAGE_FADE_END : 0.42f;
     float launch_chrome = 1.0f - render_ease_in_out_cubic(
-                                     render_normalize_range(snapshot->launch_progress, 0.0f, 0.42f));
+                                     render_normalize_range(snapshot->launch_progress, 0.0f,
+                                                            stage_fade_end));
     float chrome_alpha = entry_chrome * launch_chrome;
 
     float entry_chord =

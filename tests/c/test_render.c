@@ -1567,6 +1567,63 @@ static void test_home_rolling_sphere_cube_and_tracked_titles(void) {
     free(pixels_b);
 }
 
+static void test_library_dive_culls_stage_and_cube_overdraw(void) {
+    const uint32_t stride_pixels = 384u;
+    const uint32_t canary_value = 0xDEADBEEFu;
+    size_t buffer_pixels = (size_t)stride_pixels * SCREEN_HEIGHT;
+    uint32_t *pixels = malloc(buffer_pixels * sizeof(uint32_t));
+    TEST_ASSERT_TRUE(pixels != NULL);
+    for (size_t index = 0u; index < buffer_pixels; index++) {
+        pixels[index] = canary_value;
+    }
+
+    struct framebuffer_surface surface = {pixels, stride_pixels};
+    const struct appearance_palette *dark = theme_get_palette(APPEARANCE_MODE_DARK);
+
+    struct home_render_snapshot snap = {0};
+    snap.appearance_mode = APPEARANCE_MODE_DARK;
+    snap.active_screen = ACTIVE_SCREEN_HOME;
+    snap.entry_progress = 1.0f;
+    snap.scroll_position = 1.0f;
+    snap.launched_app_id = HOME_APP_LIBRARY;
+    snap.launch_target = 1.0f;
+    snap.launch_progress = 0.23f;
+    snap.detent_flash = 1.0f;
+    snap.telemetry.playback_mode = HOME_PLAYBACK_PLAYING;
+
+    /* At launch_progress=0.23 (just before Library hub emerges at 0.24), Home stage is already gone */
+    render_draw_home_frame(&surface, &snap);
+    bool found_detent_highlight = false;
+    for (uint32_t y = 212u; y <= 228u; y++) {
+        uint32_t px = pixels[render_map_coordinate_180(y) * stride_pixels +
+                             render_map_coordinate_180(180u)];
+        uint32_t green = (px >> 8u) & 0xFFu;
+        uint32_t blue = px & 0xFFu;
+        if (green > 200u && blue < 40u) {
+            found_detent_highlight = true;
+            break;
+        }
+    }
+    TEST_ASSERT_FALSE(found_detent_highlight);
+
+    /* Mid-dive & late-dive render cleanly in Dark and Light Mode with zero canary overwrite */
+    static const float DIVE_STEPS[3] = {0.15f, 0.28f, 0.45f};
+    for (uint32_t step = 0u; step < 3u; step++) {
+        snap.launch_progress = DIVE_STEPS[step];
+        snap.appearance_mode = APPEARANCE_MODE_DARK;
+        render_draw_home_frame(&surface, &snap);
+        assert_full_canvas_and_content_present(pixels, stride_pixels, dark->canvas);
+
+        snap.appearance_mode = APPEARANCE_MODE_LIGHT;
+        render_draw_home_frame(&surface, &snap);
+        assert_full_canvas_and_content_present(
+            pixels, stride_pixels, theme_get_palette(APPEARANCE_MODE_LIGHT)->canvas);
+    }
+    TEST_ASSERT_EQ_U32(canary_value, pixels[SCREEN_WIDTH]);
+
+    free(pixels);
+}
+
 void run_render_tests(void) {
     printf("Suite: render\n");
     RUN_TEST(test_coordinate_mapping_and_circles);
@@ -1583,4 +1640,5 @@ void run_render_tests(void) {
     RUN_TEST(test_render_playlists_and_picker_smoke);
     RUN_TEST(test_boot_redesign_visual_invariants);
     RUN_TEST(test_home_rolling_sphere_cube_and_tracked_titles);
+    RUN_TEST(test_library_dive_culls_stage_and_cube_overdraw);
 }
