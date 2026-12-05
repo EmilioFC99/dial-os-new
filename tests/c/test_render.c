@@ -1103,21 +1103,63 @@ static void test_keyboard_control_polarity(void) {
     TEST_ASSERT_EQ_U32(palette->signal_highlight, keyboard_region_signature(&controller, 44, 170, 1, 1));
 }
 
+static void test_keyboard_group_label_and_checkmark_edges(void) {
+    static uint32_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    struct framebuffer_surface surface = {.pixels = pixels, .stride_pixels = SCREEN_WIDTH};
+    struct keyboard_controller controller;
+    keyboard_controller_initialize(&controller);
+    struct keyboard_config config = {.initial_text = "Music", .max_length = 48};
+    keyboard_controller_open(&controller, &config);
+    controller.entry_progress = 1;
+    render_draw_keyboard_frame(&surface, &controller, APPEARANCE_MODE_DARK);
+    uint32_t ink = theme_get_palette(APPEARANCE_MODE_DARK)->signal_highlight_ink;
+    uint32_t fill = pixels[render_map_coordinate_180(197) * SCREEN_WIDTH + render_map_coordinate_180(178)];
+    bool partial_coverage = false;
+    for (uint32_t row = 198; row <= 204; row++) {
+        for (uint32_t column = 180; column <= 187; column++) {
+            uint32_t color = pixels[render_map_coordinate_180(row) * SCREEN_WIDTH + render_map_coordinate_180(column)];
+            if (color != ink && color != fill && ((color >> 8) & 255u) > 32u &&
+                ((color >> 8) & 255u) < 200u) {
+                partial_coverage = true;
+            }
+        }
+    }
+    TEST_ASSERT_TRUE(partial_coverage);
+    /* Count empty columns between the three illuminated glyphs of the ABC sector. */
+    int32_t last_ink = -1;
+    uint32_t gaps = 0;
+    for (int32_t column = 24; column <= 57; column++) {
+        bool has_ink = false;
+        for (uint32_t row = 154; row <= 166; row++) {
+            uint32_t color = pixels[render_map_coordinate_180(row) * SCREEN_WIDTH + render_map_coordinate_180(column)];
+            has_ink |= (color & 255u) > 45u;
+        }
+        if (has_ink) {
+            if (last_ink >= 0 && column > last_ink + 1) {
+                TEST_ASSERT_EQ_U32(2, column - last_ink - 1);
+                gaps++;
+            }
+            last_ink = column;
+        }
+    }
+    TEST_ASSERT_EQ_U32(2, gaps);
+}
+
 static void test_keyboard_letter_spacing_and_scroll(void) {
     struct keyboard_controller controller;
     keyboard_controller_initialize(&controller);
     struct keyboard_config config = {.initial_text = "M", .max_length = 48u};
     keyboard_controller_open(&controller, &config);
     const struct bitmap_glyph *letter = font_atlas_lookup_glyph(font_atlas_get(FONT_STYLE_MONO_13), 'M');
-    uint32_t first = keyboard_region_signature(&controller, 86, 54, letter->advance_x, 18);
+    uint32_t first = keyboard_region_signature(&controller, 86, 54, letter->width, 18);
     snprintf(controller.text, sizeof(controller.text), "MM");
     controller.cursor_codepoint_index = 2;
-    TEST_ASSERT_EQ_U32(first, keyboard_region_signature(&controller, 86 + letter->advance_x + 2,
-                                                        54, letter->advance_x, 18));
+    TEST_ASSERT_EQ_U32(first, keyboard_region_signature(&controller, 86 + letter->width + 2,
+                                                        54, letter->width, 18));
     memset(controller.text, 'M', 32);
     controller.text[32] = '\0';
     controller.cursor_codepoint_index = 32;
-    TEST_ASSERT_EQ_U32(first, keyboard_region_signature(&controller, 86, 54, letter->advance_x, 18));
+    TEST_ASSERT_EQ_U32(first, keyboard_region_signature(&controller, 86, 54, letter->width, 18));
 }
 
 static void test_keyboard_accent_progress_and_group_gap(void) {
@@ -1765,6 +1807,7 @@ void run_render_tests(void) {
     RUN_TEST(test_now_playing_screens_dark_and_light_with_custom_stride);
     RUN_TEST(test_qol_visual_invariants);
     RUN_TEST(test_keyboard_control_polarity);
+    RUN_TEST(test_keyboard_group_label_and_checkmark_edges);
     RUN_TEST(test_keyboard_letter_spacing_and_scroll);
     RUN_TEST(test_keyboard_accent_progress_and_group_gap);
     RUN_TEST(test_keyboard_long_text_caret);

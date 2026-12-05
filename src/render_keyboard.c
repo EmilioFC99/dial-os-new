@@ -25,7 +25,7 @@
 #define TOP_DOME_DIVIDER_Y 103.0f
 #define MICRO_OLED_LEFT_X 70.0f
 #define MICRO_OLED_TOP_Y 45.0f
-#define TEXT_FIELD_LETTER_GAP_PX 2
+#define KEYBOARD_LETTER_GAP_PX 2
 #define TEXT_FIELD_LEFT_INSET_PX 16
 #define CARET_LOOKAHEAD_PX 18.0f
 #define MICRO_OLED_WIDTH 220.0f
@@ -224,29 +224,51 @@ static size_t build_display_text(const struct keyboard_controller *controller,
     return cursor_offset;
 }
 
-static int32_t edit_letter_advance(const char *text, size_t *offset) {
-    uint32_t codepoint = font_atlas_decode_utf8_next(text, offset);
-    const struct bitmap_glyph *glyph = font_atlas_lookup_glyph(font_atlas_get(FONT_STYLE_MONO_13),
-                                                              codepoint);
-    return glyph ? glyph->advance_x + TEXT_FIELD_LETTER_GAP_PX : 0;
+static int32_t letter_advance(const struct bitmap_glyph *glyph) {
+    /* The atlas crops each bitmap to its ink. Preserve whitespace advances. */
+    return glyph->width ? glyph->width + KEYBOARD_LETTER_GAP_PX : glyph->advance_x;
 }
 
-static void draw_edit_letters(const struct framebuffer_surface *surface, const char *text,
-                              float left, float baseline, float right, uint32_t ink, float alpha) {
-    size_t offset = 0;
-    while (text[offset]) {
+static int32_t keyboard_text_width(enum font_style_id style, const char *text) {
+    const struct bitmap_font *font = font_atlas_get(style);
+    int32_t width = 0;
+    for (size_t offset = 0; text[offset];) {
+        const struct bitmap_glyph *glyph = font_atlas_lookup_glyph(font, font_atlas_decode_utf8_next(text, &offset));
+        if (glyph) {
+            width += letter_advance(glyph);
+        }
+    }
+    return width;
+}
+
+static void draw_letters(const struct framebuffer_surface *surface, enum font_style_id style,
+                         const char *text, float left, float baseline, float right,
+                         uint32_t ink, float alpha) {
+    const struct bitmap_font *font = font_atlas_get(style);
+    for (size_t offset = 0; text[offset];) {
         size_t start = offset;
-        int32_t advance = edit_letter_advance(text, &offset);
-        if (left + advance - TEXT_FIELD_LETTER_GAP_PX > right) {
+        const struct bitmap_glyph *glyph = font_atlas_lookup_glyph(font, font_atlas_decode_utf8_next(text, &offset));
+        if (!glyph) {
+            continue;
+        }
+        if (left + glyph->width > right) {
             break;
         }
-        char letter[5] = {0}; /* Four UTF-8 bytes and the terminator. */
-        memcpy(letter, text + start, offset - start);
-        render_draw_text_clipped_alpha(surface, FONT_STYLE_MONO_13, letter, left, baseline,
-                                       TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, (int32_t)left - 1,
-                                       (int32_t)right, ink, alpha);
-        left += advance;
+        if (glyph->width) {
+            char letter[5] = {0};
+            memcpy(letter, text + start, offset - start);
+            render_draw_text_clipped_alpha(surface, style, letter, left - glyph->offset_x, baseline,
+                                           TEXT_ALIGN_LEFT, TEXT_BASELINE_MIDDLE, 0,
+                                           (int32_t)right, ink, alpha);
+        }
+        left += letter_advance(glyph);
     }
+}
+
+static void draw_label(const struct framebuffer_surface *surface, enum font_style_id style,
+                       const char *text, float center_x, float baseline, uint32_t ink, float alpha) {
+    int32_t width = keyboard_text_width(style, text) - KEYBOARD_LETTER_GAP_PX;
+    draw_letters(surface, style, text, roundf(center_x - width * 0.5f), baseline, 360, ink, alpha);
 }
 
 static void draw_edit_text(const struct framebuffer_surface *surface,
@@ -266,31 +288,31 @@ static void draw_edit_text(const struct framebuffer_surface *surface,
     char suffix_start = display_text[cursor_offset];
     display_text[cursor_offset] = '\0';
     float cursor_width = preview ? 14.0f : (at_tail ? 8.0f : 2.0f);
-    int32_t prefix_width = 0;
-    for (size_t offset = 0; display_text[offset];) {
-        prefix_width += edit_letter_advance(display_text, &offset);
-    }
+    int32_t prefix_width = keyboard_text_width(FONT_STYLE_MONO_13, display_text);
     /* Pan by whole glyphs so clipping cannot turn the leading M into a V. */
     float available = right - left - CARET_LOOKAHEAD_PX - (preview ? cursor_width : 0);
     size_t first_visible = 0;
     while (prefix_width > available && display_text[first_visible]) {
-        prefix_width -= edit_letter_advance(display_text, &first_visible);
+        const struct bitmap_glyph *glyph = font_atlas_lookup_glyph(font_atlas_get(FONT_STYLE_MONO_13),
+            font_atlas_decode_utf8_next(display_text, &first_visible));
+        if (glyph) {
+            prefix_width -= letter_advance(glyph);
+        }
     }
     float cursor_x = left + prefix_width;
     float baseline = MICRO_OLED_TOP_Y + MICRO_OLED_HEIGHT * 0.5f;
-    draw_edit_letters(surface, display_text + first_visible, left, baseline, right, ink, 1);
+    draw_letters(surface, FONT_STYLE_MONO_13, display_text + first_visible, left, baseline, right, ink, 1);
     display_text[cursor_offset] = suffix_start;
     const char *suffix = show_placeholder ? controller->placeholder : display_text + cursor_offset;
-    draw_edit_letters(surface, suffix, cursor_x + cursor_width + 2, baseline, right, ink,
+    draw_letters(surface, FONT_STYLE_MONO_13, suffix, cursor_x + cursor_width + 2, baseline, right, ink,
                       show_placeholder ? 0.6f : 1.0f);
     bool scrubbing = controller->interaction_state == KEYBOARD_STATE_CURSOR_SCRUB;
     if (preview || scrubbing || fmodf(controller->elapsed_seconds, 1.0f) < 0.65f) {
         render_draw_filled_rect_alpha(surface, cursor_x, baseline - 9.0f, cursor_width, 18.0f,
                                       scrubbing ? palette->telemetry_cyan : palette->signal_highlight, 1.0f);
         if (preview) {
-            render_draw_text_alpha(surface, FONT_STYLE_MONO_13, preview, cursor_x + cursor_width * 0.5f,
-                                   baseline, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
-                                   palette->signal_highlight_ink, 1.0f);
+            draw_label(surface, FONT_STYLE_MONO_13, preview, cursor_x + cursor_width * 0.5f,
+                                   baseline, palette->signal_highlight_ink, 1.0f);
         }
     }
 }
@@ -319,18 +341,17 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
     }
     const char *title = controller->title[0] ? controller->title : "TEXT INPUT";
     const char *badge = keyboard_get_mode_badge_text(controller);
-    float title_width = fminf(104, font_atlas_measure_width(font_atlas_get(FONT_STYLE_MONO_9), title));
-    float badge_width = 10 + font_atlas_measure_width(font_atlas_get(FONT_STYLE_MONO_8), badge);
+    float title_width = fminf(104, keyboard_text_width(FONT_STYLE_MONO_9, title));
+    float badge_width = 10 + keyboard_text_width(FONT_STYLE_MONO_8, badge);
     float title_left = 180 - (title_width + 6 + badge_width) * 0.5f;
     float badge_left = title_left + title_width + 6;
     render_draw_filled_rect_alpha(surface, title_left - 8, 28, 3, 4, palette->telemetry_cyan, 1);
     render_draw_filled_rect_alpha(surface, badge_left + badge_width + 5, 30, 4, 1, palette->hairline_strong, 1);
-    render_draw_text_clipped_alpha(surface, FONT_STYLE_MONO_9, title, title_left, 30, TEXT_ALIGN_LEFT,
-                                   TEXT_BASELINE_MIDDLE, (int32_t)title_left, (int32_t)badge_left - 6,
-                                   palette->ink_secondary, 1);
+    draw_letters(surface, FONT_STYLE_MONO_9, title, title_left, 30, badge_left - 6,
+                 palette->ink_secondary, 1);
     render_draw_filled_rect_alpha(surface, badge_left, 24, badge_width, 13, palette->ink_primary, 1);
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_8, badge, badge_left + badge_width * 0.5f, 30,
-                           TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->canvas, 1);
+    draw_label(surface, FONT_STYLE_MONO_8, badge, badge_left + badge_width * 0.5f, 30,
+                           palette->canvas, 1);
 
     /* Micro-OLED text cavity */
     float box_left_x = MICRO_OLED_LEFT_X + jitter_offset_x;
@@ -370,10 +391,9 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
                                       palette->canvas, 0.85f);
         render_draw_stroked_rect_alpha(surface, chip_left_x, chip_top_y, 36.0f, 22.0f, 1.0f,
                                        palette->hairline_strong, 0.9f);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9,
+        draw_label(surface, FONT_STYLE_MONO_9,
                                controller->password_revealed ? "HIDE" : "SHOW",
-                               chip_left_x + 18.0f, chip_top_y + 11.0f, TEXT_ALIGN_CENTER,
-                               TEXT_BASELINE_MIDDLE, palette->telemetry_cyan, 0.95f);
+                               chip_left_x + 18.0f, chip_top_y + 11.0f, palette->telemetry_cyan, 0.95f);
         text_clip_right_x = chip_left_x - 6.0f;
     }
 
@@ -389,23 +409,90 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
                                        controller->elapsed_seconds * 12.0f, palette->signal_alert);
         render_draw_filled_rect_alpha(surface, 102.0f, 84.0f, 156.0f, 14.0f, palette->signal_alert,
                                       0.95f);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9, alert_message, 180.0f, 91.0f,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->signal_alert_ink,
+        draw_label(surface, FONT_STYLE_MONO_9, alert_message, 180.0f, 91.0f,
+                               palette->signal_alert_ink,
                                1.0f);
     } else if (controller->interaction_state == KEYBOARD_STATE_CURSOR_SCRUB) {
         size_t total_codepoints = keyboard_utf8_codepoint_count(controller->text);
         char scrub_telemetry[48];
         snprintf(scrub_telemetry, sizeof(scrub_telemetry), "CURSOR // %02zu/%02zu",
                  controller->cursor_codepoint_index, total_codepoints);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9, scrub_telemetry, 180.0f, 92.0f,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->telemetry_cyan,
+        draw_label(surface, FONT_STYLE_MONO_9, scrub_telemetry, 180.0f, 92.0f,
+                               palette->telemetry_cyan,
                                0.98f);
     } else {
         const char *status_message =
             controller->status.message[0] != '\0' ? controller->status.message : "READY";
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9, status_message, 180.0f, 92.0f,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->ink_secondary,
+        draw_label(surface, FONT_STYLE_MONO_9, status_message, 180.0f, 92.0f,
+                               palette->ink_secondary,
                                0.88f);
+    }
+}
+
+/* Cover only the two neighboring pixels along the minor axis of a one-pixel stroke. */
+static void draw_outline(const struct framebuffer_surface *surface, float start_x, float start_y,
+                         float end_x, float end_y, uint32_t color, float alpha) {
+    bool steep = fabsf(end_y - start_y) > fabsf(end_x - start_x);
+    float start = steep ? start_y : start_x;
+    float end = steep ? end_y : end_x;
+    float minor_start = steep ? start_x : start_y;
+    float minor_end = steep ? end_x : end_y;
+    if (start > end) {
+        float swap = start;
+        start = end;
+        end = swap;
+        swap = minor_start;
+        minor_start = minor_end;
+        minor_end = swap;
+    }
+    if (end <= start) {
+        return;
+    }
+    const int32_t subpixels = 256;
+    float slope = (minor_end - minor_start) / (end - start);
+    int32_t first = (int32_t)ceilf(start);
+    int32_t last = (int32_t)ceilf(end);
+    int32_t position = (int32_t)lroundf((minor_start + (first - start) * slope) * subpixels);
+    int32_t step = (int32_t)lroundf(slope * subpixels);
+    int32_t opacity = (int32_t)lroundf(alpha * 255);
+    for (int32_t major = first; major < last; major++, position += step) {
+        int32_t minor = position >> 8;
+        int32_t fraction = position - minor * subpixels;
+        uint8_t neighbor = (uint8_t)((opacity * fraction + subpixels / 2) / subpixels);
+        render_blend_pixel(surface, steep ? minor : major, steep ? major : minor, color, opacity - neighbor);
+        render_blend_pixel(surface, steep ? minor + 1 : major, steep ? major : minor + 1, color, neighbor);
+    }
+}
+
+static void draw_sector(const struct framebuffer_surface *surface, float center_x, float center_y,
+                        float inner, float outer, float start, float end, uint32_t fill,
+                        float opacity, uint32_t outline, float outline_opacity) {
+    /* Short chords keep the curve within a fraction of a pixel of the physical radius. */
+    const float max_chord_radians = 0.10f;
+    int32_t segments = (int32_t)ceilf((end - start) / max_chord_radians);
+    float step = (end - start) / segments;
+    float cosine_step = cosf(step), sine_step = sinf(step);
+    float cosine = cosf(start), sine = sinf(start);
+    for (int32_t segment = 0; segment < segments; segment++) {
+        float next_cosine = cosine * cosine_step - sine * sine_step;
+        float next_sine = sine * cosine_step + cosine * sine_step;
+        struct point_2d corners[4] = {
+            {center_x + inner * cosine, center_y + inner * sine},
+            {center_x + outer * cosine, center_y + outer * sine},
+            {center_x + outer * next_cosine, center_y + outer * next_sine},
+            {center_x + inner * next_cosine, center_y + inner * next_sine}
+        };
+        render_draw_filled_convex_polygon_fast(surface, corners, 4, fill, opacity);
+        draw_outline(surface, corners[0].x, corners[0].y, corners[3].x, corners[3].y, outline, outline_opacity);
+        draw_outline(surface, corners[1].x, corners[1].y, corners[2].x, corners[2].y, outline, outline_opacity);
+        if (segment == 0) {
+            draw_outline(surface, corners[0].x, corners[0].y, corners[1].x, corners[1].y, outline, outline_opacity);
+        }
+        if (segment + 1 == segments) {
+            draw_outline(surface, corners[2].x, corners[2].y, corners[3].x, corners[3].y, outline, outline_opacity);
+        }
+        cosine = next_cosine;
+        sine = next_sine;
     }
 }
 
@@ -429,28 +516,9 @@ static void draw_outer_sectors(const struct framebuffer_surface *surface,
         float outer_radius = inner_radius + KEYBOARD_OUTER_OUTER_RADIUS - KEYBOARD_OUTER_INNER_RADIUS;
 
         uint32_t fill_color = is_active ? palette->signal_highlight : palette->surface;
-        float fill_alpha = 1.0f;
-        render_draw_annular_wedge_fast(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y,
-                                       inner_radius, outer_radius, start_rad, end_rad, fill_color,
-                                       fill_alpha);
-
         uint32_t border_color = is_active ? palette->signal_highlight : palette->hairline_strong;
-        render_draw_annular_wedge_fast(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y,
-                                       inner_radius, inner_radius + 1, start_rad, end_rad, border_color, 1);
-        render_draw_annular_wedge_fast(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y,
-                                       outer_radius - 1, outer_radius, start_rad, end_rad, border_color, 1);
-        float cos_start = cosf(start_rad);
-        float sin_start = sinf(start_rad);
-        float cos_end = cosf(end_rad);
-        float sin_end = sinf(end_rad);
-        render_draw_line_fast(surface, KEYBOARD_DIAL_CENTER_X + inner_radius * cos_start,
-                              KEYBOARD_DIAL_CENTER_Y + inner_radius * sin_start,
-                              KEYBOARD_DIAL_CENTER_X + outer_radius * cos_start,
-                              KEYBOARD_DIAL_CENTER_Y + outer_radius * sin_start, border_color, 0.85f);
-        render_draw_line_fast(surface, KEYBOARD_DIAL_CENTER_X + inner_radius * cos_end,
-                              KEYBOARD_DIAL_CENTER_Y + inner_radius * sin_end,
-                              KEYBOARD_DIAL_CENTER_X + outer_radius * cos_end,
-                              KEYBOARD_DIAL_CENTER_Y + outer_radius * sin_end, border_color, 0.85f);
+        draw_sector(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y, inner_radius, outer_radius,
+                    start_rad, end_rad, fill_color, 1, border_color, 1);
 
         float mid_rad = ((start_deg + end_deg) * 0.5f) * DEG_TO_RAD_FACTOR;
         float label_radius = (inner_radius + outer_radius) * 0.5f;
@@ -462,13 +530,10 @@ static void draw_outer_sectors(const struct framebuffer_surface *surface,
         float notch_outer_y = KEYBOARD_DIAL_CENTER_Y + (outer_radius - 2.0f) * sinf(mid_rad);
         float notch_inner_x = KEYBOARD_DIAL_CENTER_X + (outer_radius - 6.0f) * cosf(mid_rad);
         float notch_inner_y = KEYBOARD_DIAL_CENTER_Y + (outer_radius - 6.0f) * sinf(mid_rad);
-        render_draw_line_fast(surface, notch_outer_x, notch_outer_y, notch_inner_x, notch_inner_y,
-                              is_active ? palette->signal_highlight : palette->hairline_strong,
-                              0.90f);
+        render_draw_line_aa(surface, notch_outer_x, notch_outer_y, notch_inner_x, notch_inner_y, 1.3f, is_active ? palette->signal_highlight : palette->hairline_strong, 0.90f);
 
         const char *sector_label = keyboard_get_sector_label(controller->page, sector_index);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_11, sector_label, label_x, label_y,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+        draw_label(surface, FONT_STYLE_MONO_11, sector_label, label_x, label_y,
                                is_active ? palette->signal_highlight_ink : palette->ink_primary, 0.96f);
 
         if (is_active) {
@@ -479,10 +544,8 @@ static void draw_outer_sectors(const struct framebuffer_surface *surface,
             float perp_y = cosf(mid_rad) * 4.0f;
             float base_x = KEYBOARD_DIAL_CENTER_X + (inner_radius - 1.0f) * cosf(mid_rad);
             float base_y = KEYBOARD_DIAL_CENTER_Y + (inner_radius - 1.0f) * sinf(mid_rad);
-            render_draw_line_fast(surface, tip_x, tip_y, base_x + perp_x, base_y + perp_y,
-                                  palette->signal_highlight, 0.95f);
-            render_draw_line_fast(surface, tip_x, tip_y, base_x - perp_x, base_y - perp_y,
-                                  palette->signal_highlight, 0.95f);
+            render_draw_line_aa(surface, tip_x, tip_y, base_x + perp_x, base_y + perp_y, 1.3f, palette->signal_highlight, 0.95f);
+            render_draw_line_aa(surface, tip_x, tip_y, base_x - perp_x, base_y - perp_y, 1.3f, palette->signal_highlight, 0.95f);
 
         }
     }
@@ -501,8 +564,8 @@ static void draw_shift_quadrant_icon(const struct framebuffer_surface *surface,
     if (controller->page == KEYBOARD_PAGE_SYM) {
         render_draw_filled_pill_aa(surface, center_x, center_y, 28.0f, 14.0f,
                                    palette->telemetry_cyan, 0.22f);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_9, "#+=", center_x, center_y,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->telemetry_cyan,
+        draw_label(surface, FONT_STYLE_MONO_9, "#+=", center_x, center_y,
+                               palette->telemetry_cyan,
                                0.98f);
         return;
     }
@@ -522,20 +585,18 @@ static void draw_shift_quadrant_icon(const struct framebuffer_surface *surface,
         render_draw_filled_rect_alpha(surface, center_x - 3.5f, center_y - 1.0f, 7.0f, 7.0f,
                                       arrow_color, 0.98f);
     } else {
-        render_draw_line_fast(surface, center_x, center_y - 8.0f, center_x + 7.0f, center_y - 1.0f,
-                              arrow_color, 0.95f);
-        render_draw_line_fast(surface, center_x, center_y - 8.0f, center_x - 7.0f, center_y - 1.0f,
-                              arrow_color, 0.95f);
-        render_draw_line_fast(surface, center_x - 7.0f, center_y - 1.0f, center_x - 3.0f,
-                              center_y - 1.0f, arrow_color, 0.95f);
-        render_draw_line_fast(surface, center_x + 7.0f, center_y - 1.0f, center_x + 3.0f,
-                              center_y - 1.0f, arrow_color, 0.95f);
-        render_draw_line_fast(surface, center_x - 3.0f, center_y - 1.0f, center_x - 3.0f,
-                              center_y + 6.0f, arrow_color, 0.95f);
-        render_draw_line_fast(surface, center_x + 3.0f, center_y - 1.0f, center_x + 3.0f,
-                              center_y + 6.0f, arrow_color, 0.95f);
-        render_draw_line_fast(surface, center_x - 3.0f, center_y + 6.0f, center_x + 3.0f,
-                              center_y + 6.0f, arrow_color, 0.95f);
+        render_draw_line_aa(surface, center_x, center_y - 8.0f, center_x + 7.0f, center_y - 1.0f, 1.3f, arrow_color, 0.95f);
+        render_draw_line_aa(surface, center_x, center_y - 8.0f, center_x - 7.0f, center_y - 1.0f, 1.3f, arrow_color, 0.95f);
+        render_draw_line_aa(surface, center_x - 7.0f, center_y - 1.0f, center_x - 3.0f,
+                              center_y - 1.0f, 1.3f, arrow_color, 0.95f);
+        render_draw_line_aa(surface, center_x + 7.0f, center_y - 1.0f, center_x + 3.0f,
+                              center_y - 1.0f, 1.3f, arrow_color, 0.95f);
+        render_draw_line_aa(surface, center_x - 3.0f, center_y - 1.0f, center_x - 3.0f,
+                              center_y + 6.0f, 1.3f, arrow_color, 0.95f);
+        render_draw_line_aa(surface, center_x + 3.0f, center_y - 1.0f, center_x + 3.0f,
+                              center_y + 6.0f, 1.3f, arrow_color, 0.95f);
+        render_draw_line_aa(surface, center_x - 3.0f, center_y + 6.0f, center_x + 3.0f,
+                              center_y + 6.0f, 1.3f, arrow_color, 0.95f);
     }
 
     if (is_oneshot) {
@@ -580,12 +641,6 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
             fill_color = palette->signal_highlight;
             fill_alpha = 0.20f;
         }
-        render_draw_annular_wedge_fast(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
-                                       KEYBOARD_UTILITY_INNER_RADIUS, KEYBOARD_UTILITY_OUTER_RADIUS,
-                                       QUADS[quadrant_index].start_deg * DEG_TO_RAD_FACTOR,
-                                       QUADS[quadrant_index].end_deg * DEG_TO_RAD_FACTOR, fill_color,
-                                       fill_alpha);
-
         uint32_t border_color = palette->hairline_strong;
         if (is_pressed && QUADS[quadrant_index].id == KEYBOARD_UTIL_BKSP) {
             border_color = palette->signal_alert;
@@ -594,34 +649,19 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
         }
         float start_angle = QUADS[quadrant_index].start_deg * DEG_TO_RAD_FACTOR;
         float end_angle = QUADS[quadrant_index].end_deg * DEG_TO_RAD_FACTOR;
-        render_draw_annular_wedge_fast(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
-                                       KEYBOARD_UTILITY_INNER_RADIUS, KEYBOARD_UTILITY_INNER_RADIUS + 1,
-                                       start_angle, end_angle, border_color, 1);
-        render_draw_annular_wedge_fast(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
-                                       KEYBOARD_UTILITY_OUTER_RADIUS - 1, KEYBOARD_UTILITY_OUTER_RADIUS,
-                                       start_angle, end_angle, border_color, 1);
-        render_draw_line_fast(surface,
-                              KEYBOARD_UTILITY_CENTER_X + KEYBOARD_UTILITY_INNER_RADIUS * cosf(start_angle),
-                              KEYBOARD_UTILITY_CENTER_Y + KEYBOARD_UTILITY_INNER_RADIUS * sinf(start_angle),
-                              KEYBOARD_UTILITY_CENTER_X + KEYBOARD_UTILITY_OUTER_RADIUS * cosf(start_angle),
-                              KEYBOARD_UTILITY_CENTER_Y + KEYBOARD_UTILITY_OUTER_RADIUS * sinf(start_angle),
-                              border_color, 0.75f);
-        render_draw_line_fast(surface,
-                              KEYBOARD_UTILITY_CENTER_X + KEYBOARD_UTILITY_INNER_RADIUS * cosf(end_angle),
-                              KEYBOARD_UTILITY_CENTER_Y + KEYBOARD_UTILITY_INNER_RADIUS * sinf(end_angle),
-                              KEYBOARD_UTILITY_CENTER_X + KEYBOARD_UTILITY_OUTER_RADIUS * cosf(end_angle),
-                              KEYBOARD_UTILITY_CENTER_Y + KEYBOARD_UTILITY_OUTER_RADIUS * sinf(end_angle),
-                              border_color, 0.75f);
+        draw_sector(surface, KEYBOARD_UTILITY_CENTER_X, KEYBOARD_UTILITY_CENTER_Y,
+                    KEYBOARD_UTILITY_INNER_RADIUS, KEYBOARD_UTILITY_OUTER_RADIUS, start_angle,
+                    end_angle, fill_color, fill_alpha, border_color, 1);
 
         float icon_x = QUADS[quadrant_index].icon_x;
         float icon_y = QUADS[quadrant_index].icon_y;
         if (QUADS[quadrant_index].id == KEYBOARD_UTIL_MODE) {
             bool alphabet = controller->page == KEYBOARD_PAGE_ABC;
             render_draw_stroked_rect_alpha(surface, icon_x - 15, icon_y - 12, 30, 14, 1, palette->hairline_strong, 1);
-            render_draw_text_alpha(surface, FONT_STYLE_MONO_10, alphabet ? "ABC" : "123", icon_x, icon_y - 5,
-                                   TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->ink_primary, 1);
-            render_draw_text_alpha(surface, FONT_STYLE_MONO_8, alphabet ? "123" : "ABC", icon_x, icon_y + 9,
-                                   TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->telemetry_cyan, 1);
+            draw_label(surface, FONT_STYLE_MONO_10, alphabet ? "ABC" : "123", icon_x, icon_y - 5,
+                                   palette->ink_primary, 1);
+            draw_label(surface, FONT_STYLE_MONO_8, alphabet ? "123" : "ABC", icon_x, icon_y + 9,
+                                   palette->telemetry_cyan, 1);
         } else if (QUADS[quadrant_index].id == KEYBOARD_UTIL_SHIFT) {
             draw_shift_quadrant_icon(surface, controller, palette, icon_x, icon_y);
         } else if (QUADS[quadrant_index].id == KEYBOARD_UTIL_SPACE) {
@@ -651,14 +691,11 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
             }
         } else if (QUADS[quadrant_index].id == KEYBOARD_UTIL_BKSP) {
             uint32_t icon_color = is_pressed ? palette->signal_alert : palette->ink_primary;
-            render_draw_line_fast(surface, icon_x - 9.0f, icon_y, icon_x - 3.0f, icon_y - 6.0f, icon_color, 0.95f);
-            render_draw_line_fast(surface, icon_x - 9.0f, icon_y, icon_x - 3.0f, icon_y + 6.0f, icon_color, 0.95f);
-            render_draw_line_fast(surface, icon_x - 3.0f, icon_y - 6.0f, icon_x + 9.0f, icon_y - 6.0f, icon_color,
-                                  0.95f);
-            render_draw_line_fast(surface, icon_x - 3.0f, icon_y + 6.0f, icon_x + 9.0f, icon_y + 6.0f, icon_color,
-                                  0.95f);
-            render_draw_line_fast(surface, icon_x + 9.0f, icon_y - 6.0f, icon_x + 9.0f, icon_y + 6.0f, icon_color,
-                                  0.95f);
+            render_draw_line_aa(surface, icon_x - 9.0f, icon_y, icon_x - 3.0f, icon_y - 6.0f, 1.3f, icon_color, 0.95f);
+            render_draw_line_aa(surface, icon_x - 9.0f, icon_y, icon_x - 3.0f, icon_y + 6.0f, 1.3f, icon_color, 0.95f);
+            render_draw_line_aa(surface, icon_x - 3.0f, icon_y - 6.0f, icon_x + 9.0f, icon_y - 6.0f, 1.3f, icon_color, 0.95f);
+            render_draw_line_aa(surface, icon_x - 3.0f, icon_y + 6.0f, icon_x + 9.0f, icon_y + 6.0f, 1.3f, icon_color, 0.95f);
+            render_draw_line_aa(surface, icon_x + 9.0f, icon_y - 6.0f, icon_x + 9.0f, icon_y + 6.0f, 1.3f, icon_color, 0.95f);
             render_draw_diagonal_mark(surface, icon_x + 3.0f, icon_y, 3.0f, 1.5f, icon_color, 0.95f);
         }
     }
@@ -683,12 +720,10 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
                                      confirm_valid ? palette->signal_highlight : palette->hairline,
                                      0.70f);
     /* Checkmark glyph */
-    render_draw_line_fast(surface, KEYBOARD_UTILITY_CENTER_X - 9.0f, KEYBOARD_UTILITY_CENTER_Y + 1.0f,
-                          KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f,
-                          confirm_ink, 1.0f);
-    render_draw_line_fast(surface, KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f,
-                          KEYBOARD_UTILITY_CENTER_X + 10.0f, KEYBOARD_UTILITY_CENTER_Y - 6.0f,
-                          confirm_ink, 1.0f);
+    render_draw_line_aa(surface, KEYBOARD_UTILITY_CENTER_X - 9.0f, KEYBOARD_UTILITY_CENTER_Y + 1.0f,
+                          KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f, 1.3f, confirm_ink, 1.0f);
+    render_draw_line_aa(surface, KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f,
+                          KEYBOARD_UTILITY_CENTER_X + 10.0f, KEYBOARD_UTILITY_CENTER_Y - 6.0f, 1.3f, confirm_ink, 1.0f);
 }
 
 static void draw_double_chevron(const struct framebuffer_surface *surface, float center_x,
@@ -699,8 +734,8 @@ static void draw_double_chevron(const struct framebuffer_surface *surface, float
         float shift_x = (float)pair_index * (float)direction_sign * 6.0f;
         float tip_x = center_x + shift_x + tip_offset;
         float tail_x = center_x + shift_x;
-        render_draw_line_fast(surface, tail_x, center_y - 5.0f, tip_x, center_y, color, alpha);
-        render_draw_line_fast(surface, tail_x, center_y + 5.0f, tip_x, center_y, color, alpha);
+        render_draw_line_aa(surface, tail_x, center_y - 5.0f, tip_x, center_y, 1.3f, color, alpha);
+        render_draw_line_aa(surface, tail_x, center_y + 5.0f, tip_x, center_y, 1.3f, color, alpha);
     }
 }
 
@@ -725,14 +760,14 @@ static void draw_cursor_trackpad_overlay(const struct framebuffer_surface *surfa
     float tick_offset = -fractional * tick_spacing;
     for (float tick_x = deck_left_x + 22.0f + tick_offset; tick_x <= deck_left_x + deck_width - 22.0f;
          tick_x += tick_spacing) {
-        render_draw_line_fast(surface, tick_x, 186.0f, tick_x, 214.0f, palette->hairline_strong, 0.85f);
+        render_draw_line_aa(surface, tick_x, 186.0f, tick_x, 214.0f, 1.3f, palette->hairline_strong, 0.85f);
     }
 
     draw_double_chevron(surface, deck_left_x + 24.0f, 200.0f, -1, palette->telemetry_cyan, 0.95f);
     draw_double_chevron(surface, deck_left_x + deck_width - 24.0f, 200.0f, 1,
                         palette->telemetry_cyan, 0.95f);
-    render_draw_text_alpha(surface, FONT_STYLE_MONO_11, "CURSOR", 180.0f, 162.0f,
-                           TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->ink_primary, 0.95f);
+    draw_label(surface, FONT_STYLE_MONO_11, "CURSOR", 180.0f, 162.0f,
+                           palette->ink_primary, 0.95f);
 
     if (controller->cursor_auto_scroll_direction != 0) {
         float speed_ratio = render_clamp_f32(
@@ -741,12 +776,12 @@ static void draw_cursor_trackpad_overlay(const struct framebuffer_surface *surfa
             0.0f, 1.0f);
         uint32_t total_bars = 8u;
         uint32_t lit_bars = 2u + (uint32_t)lroundf(speed_ratio * 6.0f);
-        for (uint32_t bar_idx = 0u; bar_idx < total_bars; bar_idx++) {
-            float bar_x = 148.0f + (float)bar_idx * 8.0f;
+        for (uint32_t bar_index = 0u; bar_index < total_bars; bar_index++) {
+            float bar_x = 148.0f + (float)bar_index * 8.0f;
             render_draw_filled_rect_alpha(surface, bar_x, 236.0f, 5.0f, 6.0f,
-                                          (bar_idx < lit_bars) ? palette->telemetry_cyan
+                                          (bar_index < lit_bars) ? palette->telemetry_cyan
                                                                : palette->hairline,
-                                          (bar_idx < lit_bars) ? 0.95f : 0.45f);
+                                          (bar_index < lit_bars) ? 0.95f : 0.45f);
         }
     }
 
@@ -758,11 +793,11 @@ static void draw_cursor_trackpad_overlay(const struct framebuffer_surface *surfa
         bool cardinal = segment % quarter_turn_segments == 0;
         float start_angle = TOP_ANGLE_RADIANS + segment * pitch;
         float half_width = cardinal ? 1.5f : 0.75f;
-        render_draw_annular_wedge_fast(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y,
-                                       169 - half_width, 169 + half_width, start_angle,
-                                       start_angle + pitch * 0.65f,
-                                       cardinal ? palette->telemetry_cyan : palette->hairline,
-                                       cardinal ? 0.92f : 0.35f);
+        uint32_t color = cardinal ? palette->telemetry_cyan : palette->hairline;
+        float opacity = cardinal ? 0.92f : 0.35f;
+        draw_sector(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y,
+                    169 - half_width, 169 + half_width, start_angle, start_angle + pitch * 0.65f,
+                    color, opacity, color, opacity);
     }
 }
 
@@ -795,8 +830,8 @@ static void draw_active_bloom(const struct framebuffer_surface *surface,
                                              is_hovered ? palette->signal_highlight
                                                         : palette->hairline_strong,
                                              0.96f);
-        render_draw_text_alpha(surface, FONT_STYLE_MONO_18, keys[key_index], center_x, center_y,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, ink_color, 1.0f);
+        draw_label(surface, FONT_STYLE_MONO_18, keys[key_index], center_x, center_y,
+                               ink_color, 1.0f);
 
         bool supports_accents = controller->page == KEYBOARD_PAGE_ABC &&
                                 controller->diacritic_base_letter == '\0' &&
@@ -839,8 +874,8 @@ static void draw_back_swipe_indicator(const struct framebuffer_surface *surface,
     float pull_x = 18.0f + ratio * 46.0f;
     uint32_t color = (ratio >= KEYBOARD_BACK_SWIPE_COMMIT_RATIO) ? palette->signal_highlight
                                                                  : palette->telemetry_cyan;
-    render_draw_line_fast(surface, 12.0f, 140.0f, pull_x, 180.0f, color, 0.95f);
-    render_draw_line_fast(surface, 12.0f, 220.0f, pull_x, 180.0f, color, 0.95f);
+    render_draw_line_aa(surface, 12.0f, 140.0f, pull_x, 180.0f, 1.3f, color, 0.95f);
+    render_draw_line_aa(surface, 12.0f, 220.0f, pull_x, 180.0f, 1.3f, color, 0.95f);
 }
 
 void render_draw_keyboard_frame(const struct framebuffer_surface *surface,
