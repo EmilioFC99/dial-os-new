@@ -13,6 +13,11 @@
 #define VELOCITY_FRAME_REFERENCE_MS 16.6667f
 #define VELOCITY_MIN_DT_MS 8.0f
 #define VELOCITY_MAX_DT_MS 80.0f
+#define SPHERE_ROLL_Z_PER_SLOT 0.34f
+#define SPHERE_ROLL_Z_IDLE_RADIANS_PER_SECOND 0.08f
+#define SCROLL_VELOCITY_SMOOTH_RATE 16.0f
+#define DETENT_FLASH_DECAY_RATE 9.5f
+#define DETENT_FLASH_CLEAR_THRESHOLD 0.005f
 
 #define HOME_SETTINGS_ROW_LEFT_X 91
 #define HOME_SETTINGS_ROW_RIGHT_X 269
@@ -166,6 +171,10 @@ static void return_to_home_from_shell(struct home_controller *controller, enum h
     controller->launch_progress = 1.0f;
     controller->launch_target = 0.0f;
     controller->back_swipe_progress = 0.0f;
+    controller->previous_scroll_position = controller->scroll_position;
+    controller->scroll_velocity = 0.0f;
+    controller->last_detent_slot = slot_index;
+    controller->detent_flash = 0.0f;
     controller->pointer_mode = HOME_POINTER_NONE;
 }
 
@@ -181,9 +190,12 @@ static void normalize_wheel_revolutions(struct home_controller *controller) {
         fabsf(controller->scroll_position - (float)controller->target_slot) < WHEEL_SETTLE_EPSILON &&
         fabsf(controller->scroll_position) >= WHEEL_WRAP_NORMALIZE_THRESHOLD) {
         int32_t wrapped = home_wrap_app_slot(controller->target_slot);
-        controller->scroll_position = (float)wrapped;
+        int32_t slot_shift = wrapped - controller->target_slot;
+        controller->scroll_position += (float)slot_shift;
+        controller->previous_scroll_position += (float)slot_shift;
         controller->target_slot = wrapped;
         controller->focused_slot = wrapped;
+        controller->last_detent_slot += slot_shift;
     }
 }
 
@@ -211,6 +223,11 @@ void home_controller_enter_from_boot(struct home_controller *controller) {
     controller->launch_target = 0.0f;
     controller->launched_app_id = HOME_APP_NOW_PLAYING;
     controller->back_swipe_progress = 0.0f;
+    controller->previous_scroll_position = 0.0f;
+    controller->scroll_velocity = 0.0f;
+    controller->last_detent_slot = 0;
+    controller->detent_flash = 0.0f;
+    controller->sphere_roll_radians = 0.0f;
     controller->pointer_mode = HOME_POINTER_NONE;
 }
 
@@ -256,8 +273,34 @@ void home_controller_step(struct home_controller *controller, float delta_second
             controller->scroll_position = (float)controller->target_slot;
         }
         controller->focused_slot = (int32_t)lroundf(controller->scroll_position);
-        normalize_wheel_revolutions(controller);
     }
+
+    float scroll_delta = controller->scroll_position - controller->previous_scroll_position;
+    float next_roll = controller->sphere_roll_radians - scroll_delta * SPHERE_ROLL_Z_PER_SLOT +
+                      delta_seconds * SPHERE_ROLL_Z_IDLE_RADIANS_PER_SECOND;
+    next_roll = fmodf(next_roll, FULL_CIRCLE_RADIANS);
+    if (next_roll < 0.0f) {
+        next_roll += FULL_CIRCLE_RADIANS;
+    }
+    controller->sphere_roll_radians = next_roll;
+
+    float instant_velocity = scroll_delta / delta_seconds;
+    float velocity_blend = 1.0f - expf(-SCROLL_VELOCITY_SMOOTH_RATE * delta_seconds);
+    controller->scroll_velocity =
+        render_lerp_f32(controller->scroll_velocity, instant_velocity, velocity_blend);
+
+    int32_t current_detent = (int32_t)lroundf(controller->scroll_position);
+    if (current_detent != controller->last_detent_slot) {
+        controller->last_detent_slot = current_detent;
+        controller->detent_flash = 1.0f;
+    }
+    controller->detent_flash *= expf(-DETENT_FLASH_DECAY_RATE * delta_seconds);
+    if (controller->detent_flash < DETENT_FLASH_CLEAR_THRESHOLD) {
+        controller->detent_flash = 0.0f;
+    }
+
+    normalize_wheel_revolutions(controller);
+    controller->previous_scroll_position = controller->scroll_position;
 
     if (controller->active_screen == ACTIVE_SCREEN_HOME &&
         fabsf(controller->launch_progress - controller->launch_target) > 0.0001f) {
@@ -467,6 +510,9 @@ void home_controller_get_snapshot(const struct home_controller *controller,
     snapshot_out->launched_app_id = controller->launched_app_id;
     snapshot_out->back_swipe_progress = controller->back_swipe_progress;
     snapshot_out->vinyl_rotation_radians = controller->vinyl_rotation_radians;
+    snapshot_out->scroll_velocity = controller->scroll_velocity;
+    snapshot_out->detent_flash = controller->detent_flash;
+    snapshot_out->sphere_roll_radians = controller->sphere_roll_radians;
     snapshot_out->telemetry = controller->telemetry;
     snapshot_out->appearance_mode = appearance_mode;
 }

@@ -82,6 +82,9 @@ struct home_render_snapshot {
     enum home_app_id launched_app_id;
     float back_swipe_progress;
     float vinyl_rotation_radians;
+    float scroll_velocity;
+    float detent_flash;
+    float sphere_roll_radians;
     struct home_telemetry telemetry;
     enum appearance_mode appearance_mode;
 };
@@ -98,6 +101,11 @@ struct home_controller {
     enum home_app_id launched_app_id;
     float back_swipe_progress;
     float vinyl_rotation_radians;
+    float previous_scroll_position;
+    float scroll_velocity;
+    int32_t last_detent_slot;
+    float detent_flash;
+    float sphere_roll_radians;
     float elapsed_fractional_ms;
     enum home_pointer_mode pointer_mode;
     int32_t pointer_start_x;

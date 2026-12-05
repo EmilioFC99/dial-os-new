@@ -217,6 +217,51 @@ static void test_battery_threshold_constants(void) {
     TEST_ASSERT_TRUE(BATTERY_LOW_PERCENT < BATTERY_PERCENT_MAX);
 }
 
+static void test_home_rolling_sphere_motion_and_detent_flash(void) {
+    struct home_controller controller;
+    home_controller_initialize(&controller);
+    controller.entry_progress = 1.0f;
+
+    /* Nominal: dragging across detent 0 -> 1 populates velocity, triggers detent_flash, and rolls sphere */
+    struct home_render_snapshot initial_snap;
+    home_controller_get_snapshot(&controller, APPEARANCE_MODE_DARK, &initial_snap);
+    float initial_roll = initial_snap.sphere_roll_radians;
+
+    controller.target_slot = 1;
+    step_controller_seconds(&controller, 0.08f, 1.0f / 60.0f);
+
+    struct home_render_snapshot mid_snap;
+    home_controller_get_snapshot(&controller, APPEARANCE_MODE_DARK, &mid_snap);
+    TEST_ASSERT_TRUE(mid_snap.scroll_velocity > 0.2f);
+    TEST_ASSERT_TRUE(mid_snap.detent_flash > 0.35f);
+    TEST_ASSERT_TRUE(fabsf(mid_snap.sphere_roll_radians - initial_roll) > 0.05f);
+
+    /* Detent flash decays smoothly toward 0 over ~0.5 s while idle roll keeps advancing */
+    float roll_at_mid = mid_snap.sphere_roll_radians;
+    step_controller_seconds(&controller, 0.65f, 1.0f / 60.0f);
+    struct home_render_snapshot settled_snap;
+    home_controller_get_snapshot(&controller, APPEARANCE_MODE_DARK, &settled_snap);
+    TEST_ASSERT_TRUE(settled_snap.detent_flash < 0.02f);
+    TEST_ASSERT_TRUE(settled_snap.sphere_roll_radians != roll_at_mid);
+
+    /* Boundary: revolution normalization preserves sphere_roll_radians without jumping */
+    controller.scroll_position = 17.0f;
+    controller.previous_scroll_position = 17.0f;
+    controller.target_slot = 17;
+    controller.focused_slot = 17;
+    controller.last_detent_slot = 17;
+    float roll_before_wrap = controller.sphere_roll_radians;
+    home_controller_step(&controller, 1.0f / 60.0f);
+    TEST_ASSERT_TRUE(controller.scroll_position >= 0.0f && controller.scroll_position < 4.0f);
+    TEST_ASSERT_TRUE(fabsf(controller.sphere_roll_radians - roll_before_wrap) < 0.02f);
+    TEST_ASSERT_TRUE(controller.detent_flash < 0.02f);
+
+    /* Fallback / Negative: NULL / zero-dt guards */
+    home_controller_step(NULL, 1.0f / 60.0f);
+    home_controller_step(&controller, 0.0f);
+    home_controller_get_snapshot(&controller, APPEARANCE_MODE_DARK, NULL);
+}
+
 void run_home_screen_tests(void) {
     printf("Suite: home_screen\n");
     RUN_TEST(test_volume_normalization_boundaries);
@@ -224,4 +269,5 @@ void run_home_screen_tests(void) {
     RUN_TEST(test_home_entry_and_cyclic_wheel_physics);
     RUN_TEST(test_home_tap_neighbor_and_inline_previews);
     RUN_TEST(test_now_playing_idle_active_storage_and_library_transitions);
+    RUN_TEST(test_home_rolling_sphere_motion_and_detent_flash);
 }
