@@ -9,7 +9,46 @@
 #include <string.h>
 
 #define LIBRARY_DISC_SEGMENTS 24u
-#define CUBE_LAYER1_SKIP_HALF_SIZE 110.0f
+#define CUBE_LAYER1_SKIP_HALF_SIZE 72.0f
+#define CUBE_FRONT_FILL_SKIP_HALF_SIZE 96.0f
+#define HOME_LIBRARY_DIVE_STAGE_FADE_END 0.22f
+
+#define HOME_TITLE_FADE_CUTOFF_SLOTS 0.48f
+#define HOME_TITLE_FADE_EXPONENT 1.5f
+#define HOME_SUBTITLE_FADE_CUTOFF_SLOTS 0.34f
+#define HOME_SUBTITLE_FADE_EXPONENT 1.6f
+#define HOME_TITLE_CLIP_LEFT_X 42
+#define HOME_TITLE_CLIP_RIGHT_X 318
+#define HOME_SUBTITLE_CLIP_TOP_Y 224
+#define HOME_SUBTITLE_CLIP_BOTTOM_Y 294
+
+#define SPHERE_CENTER_X 180.0f
+#define SPHERE_CENTER_Y 168.0f
+#define SPHERE_RADIUS_PX 140.0f
+#define SPHERE_INNER_HUB_RADIUS_PX 48.0f
+#define SPHERE_TILT_COS 0.945519f
+#define SPHERE_TILT_SIN 0.325568f
+#define SPHERE_ENTRY_SETTLE_RADIANS 0.314159f
+#define SPHERE_EQUATOR_SEGMENTS 36u
+#define SPHERE_MERIDIAN_SEGMENTS 32u
+#define SPHERE_HUB_SEGMENTS 24u
+#define SPHERE_TICK_COUNT 24u
+#define SPHERE_MERIDIAN_TICK_COUNT 16u
+#define SPHERE_ROLL_Z_PER_SLOT 0.34f
+#define SPHERE_ROLL_Z_IDLE_RADIANS_PER_SECOND 0.08f
+#define GLITCH_BLOCK_COUNT 4u
+
+float render_home_compute_title_fade(float abs_delta_slot) {
+    float normalized = render_clamp_f32(
+        1.0f - fabsf(abs_delta_slot) / HOME_TITLE_FADE_CUTOFF_SLOTS, 0.0f, 1.0f);
+    return powf(normalized, HOME_TITLE_FADE_EXPONENT);
+}
+
+float render_home_compute_subtitle_fade(float abs_delta_slot) {
+    float normalized = render_clamp_f32(
+        1.0f - fabsf(abs_delta_slot) / HOME_SUBTITLE_FADE_CUTOFF_SLOTS, 0.0f, 1.0f);
+    return powf(normalized, HOME_SUBTITLE_FADE_EXPONENT);
+}
 
 static const float UNIT_CIRCLE_COS[LIBRARY_DISC_SEGMENTS] = {
     1.000000f,  0.965926f,  0.866025f,  0.707107f,  0.500000f,  0.258819f,
@@ -739,8 +778,11 @@ static void draw_glass_app_cube(const struct framebuffer_surface *surface,
             float focus_scale = render_lerp_f32(0.75f, 1.0f, layout->focus_weight);
             float facet_alpha = is_dark ? render_lerp_f32(0.055f, 0.135f, 1.0f - facing)
                                         : render_lerp_f32(0.16f, 0.36f, 1.0f - facing);
-            render_draw_filled_convex_polygon_fast(surface, quad, 4u, front_tint_color,
-                                                   effective_shell * facet_alpha * focus_scale);
+            if (layout->half_size <= CUBE_FRONT_FILL_SKIP_HALF_SIZE) {
+                render_draw_filled_convex_polygon_fast(
+                    surface, quad, 4u, front_tint_color,
+                    effective_shell * facet_alpha * focus_scale);
+            }
 
             if (facing > 0.55f && layout->half_size <= CUBE_LAYER1_SKIP_HALF_SIZE) {
                 float glare_alpha = is_dark ? (0.095f * layout->focus_weight + 0.04f)
@@ -781,9 +823,15 @@ static void draw_glass_app_cube(const struct framebuffer_surface *surface,
 
             for (uint32_t edge = 0u; edge < 4u; edge++) {
                 uint32_t next_edge = (edge + 1u) & 3u;
-                render_draw_line_aa(surface, quad[edge].x, quad[edge].y, quad[next_edge].x,
-                                    quad[next_edge].y, front_border_w, front_border_color,
-                                    effective_shell * front_border_alpha);
+                if (layout->half_size > CUBE_LAYER1_SKIP_HALF_SIZE) {
+                    render_draw_line_fast(surface, quad[edge].x, quad[edge].y, quad[next_edge].x,
+                                          quad[next_edge].y, front_border_color,
+                                          effective_shell * front_border_alpha);
+                } else {
+                    render_draw_line_aa(surface, quad[edge].x, quad[edge].y, quad[next_edge].x,
+                                        quad[next_edge].y, front_border_w, front_border_color,
+                                        effective_shell * front_border_alpha);
+                }
             }
         }
 
@@ -851,6 +899,280 @@ static void draw_status_battery_icon(const struct framebuffer_surface *surface, 
     }
 }
 
+struct sphere_projected_point {
+    float x;
+    float y;
+    float depth_norm;
+};
+
+struct sphere_rotation_basis {
+    float cos_y;
+    float sin_y;
+    float cos_z;
+    float sin_z;
+};
+
+static float deterministic_hash01(float seed) {
+    float raw = sinf(seed * 127.1f + 311.7f) * 43758.5453f;
+    return raw - floorf(raw);
+}
+
+static struct sphere_rotation_basis build_sphere_rotation_basis(float theta_y, float roll_z) {
+    struct sphere_rotation_basis basis = {
+        .cos_y = cosf(theta_y),
+        .sin_y = sinf(theta_y),
+        .cos_z = cosf(roll_z),
+        .sin_z = sinf(roll_z),
+    };
+    return basis;
+}
+
+static struct sphere_projected_point project_sphere_point(
+    float local_x, float local_y, float local_z, const struct sphere_rotation_basis *basis) {
+    float x_yaw = local_x * basis->cos_y + local_z * basis->sin_y;
+    float z_yaw = -local_x * basis->sin_y + local_z * basis->cos_y;
+
+    float x_roll = x_yaw * basis->cos_z - local_y * basis->sin_z;
+    float y_roll = x_yaw * basis->sin_z + local_y * basis->cos_z;
+
+    float y_final = y_roll * SPHERE_TILT_COS + z_yaw * SPHERE_TILT_SIN;
+    float z_final = -y_roll * SPHERE_TILT_SIN + z_yaw * SPHERE_TILT_COS;
+
+    struct sphere_projected_point projected = {
+        .x = SPHERE_CENTER_X + x_roll,
+        .y = SPHERE_CENTER_Y + y_final,
+        .depth_norm = z_final / SPHERE_RADIUS_PX,
+    };
+    return projected;
+}
+
+static void draw_sphere_ring_fast(const struct framebuffer_surface *surface,
+                                  const struct sphere_projected_point *points,
+                                  uint32_t segment_count, uint32_t color, float front_max_alpha,
+                                  float back_min_alpha, bool dashed_back) {
+    for (uint32_t segment_index = 0u; segment_index < segment_count; segment_index++) {
+        const struct sphere_projected_point *start_point = &points[segment_index];
+        const struct sphere_projected_point *end_point =
+            &points[(segment_index + 1u) % segment_count];
+        float depth_mid = (start_point->depth_norm + end_point->depth_norm) * 0.5f;
+        if (dashed_back && depth_mid <= 0.0f && (segment_index & 1u) == 1u) {
+            continue;
+        }
+        float segment_alpha = depth_mid > 0.0f
+                                  ? render_lerp_f32(front_max_alpha * 0.42f, front_max_alpha,
+                                                    render_clamp_f32(depth_mid, 0.0f, 1.0f))
+                                  : render_lerp_f32(back_min_alpha * 0.65f, back_min_alpha,
+                                                    render_clamp_f32(depth_mid + 1.0f, 0.0f, 1.0f));
+        if (segment_alpha <= 0.008f) {
+            continue;
+        }
+        render_draw_line_fast(surface, start_point->x, start_point->y, end_point->x, end_point->y,
+                              color, segment_alpha);
+    }
+}
+
+static void draw_home_far_dither_glitch(const struct framebuffer_surface *surface,
+                                        const struct home_render_snapshot *snapshot,
+                                        const struct appearance_palette *palette,
+                                        float stage_alpha) {
+    float abs_velocity = fabsf(snapshot->scroll_velocity);
+    float step_rate_hz = abs_velocity > 0.4f ? 12.0f : 5.0f;
+    int32_t step_tick = (int32_t)floorf(snapshot->elapsed_seconds * step_rate_hz) +
+                        (int32_t)lroundf(snapshot->scroll_position * 3.0f);
+    float base_alpha = 0.095f * stage_alpha;
+    float burst = render_clamp_f32(abs_velocity * 0.25f + snapshot->detent_flash * 0.7f, 0.0f, 1.0f);
+    float block_alpha = render_clamp_f32(base_alpha * (0.85f + burst * 0.5f), 0.0f, 0.22f);
+    if (block_alpha <= ALPHA_VISIBILITY_THRESHOLD) {
+        return;
+    }
+
+    for (uint32_t block_index = 0u; block_index < GLITCH_BLOCK_COUNT; block_index++) {
+        float angle = deterministic_hash01((float)step_tick * 0.6f + (float)block_index * 17.3f) *
+                      FULL_CIRCLE_RADIANS;
+        float radius = 118.0f + deterministic_hash01((float)step_tick * 1.2f +
+                                                     (float)block_index * 9.1f) *
+                                    28.0f;
+        float block_x = roundf((float)SCREEN_CENTER_X + cosf(angle) * radius - 10.0f);
+        float block_y = roundf((float)SCREEN_CENTER_Y + sinf(angle) * radius - 6.0f);
+        block_x = render_clamp_f32(block_x, 26.0f, 314.0f);
+        block_y = render_clamp_f32(block_y, 34.0f, 316.0f);
+
+        uint32_t block_color = ((block_index & 1u) == 0u) ? palette->telemetry_cyan
+                                                          : palette->ink_secondary;
+        if (block_index == 0u && burst > 0.35f) {
+            block_color = palette->signal_highlight;
+        }
+
+        for (uint32_t col = 0u; col < 4u; col++) {
+            for (uint32_t row = 0u; row < 3u; row++) {
+                if (((col + row + block_index) & 1u) == 0u) {
+                    render_draw_filled_rect_alpha(surface, block_x + (float)col * 5.0f,
+                                                  block_y + (float)row * 4.0f, 3.0f, 2.0f,
+                                                  block_color, block_alpha);
+                }
+            }
+        }
+    }
+}
+
+static void draw_home_rolling_sphere(const struct framebuffer_surface *surface,
+                                     const struct home_render_snapshot *snapshot,
+                                     const struct appearance_palette *palette, float stage_alpha) {
+    float entry_settle =
+        render_ease_out_expo(render_normalize_range(snapshot->entry_progress, 0.10f, 0.90f));
+    float entry_theta_offset = (1.0f - entry_settle) * SPHERE_ENTRY_SETTLE_RADIANS;
+    float theta_y = -snapshot->scroll_position * (HALF_CIRCLE_RADIANS * 0.5f) + entry_theta_offset;
+    float roll_z = (snapshot->sphere_roll_radians != 0.0f)
+                       ? snapshot->sphere_roll_radians
+                       : (-snapshot->scroll_position * SPHERE_ROLL_Z_PER_SLOT +
+                          snapshot->elapsed_seconds * SPHERE_ROLL_Z_IDLE_RADIANS_PER_SECOND);
+    float velocity_boost = render_clamp_f32(fabsf(snapshot->scroll_velocity) * 0.14f, 0.0f, 0.25f);
+    float detent_flash = snapshot->detent_flash;
+
+    struct sphere_rotation_basis fixed_basis = build_sphere_rotation_basis(0.0f, 0.0f);
+    struct sphere_rotation_basis rolled_basis = build_sphere_rotation_basis(theta_y, roll_z);
+
+    /* 1. Stationary center vertical meridian arch */
+    struct sphere_projected_point fixed_arch[SPHERE_MERIDIAN_SEGMENTS];
+    for (uint32_t index = 0u; index < SPHERE_MERIDIAN_SEGMENTS; index++) {
+        float angle = ((float)index / (float)SPHERE_MERIDIAN_SEGMENTS) * FULL_CIRCLE_RADIANS;
+        fixed_arch[index] = project_sphere_point(
+            0.0f, SPHERE_RADIUS_PX * cosf(angle), SPHERE_RADIUS_PX * sinf(angle), &fixed_basis);
+    }
+    draw_sphere_ring_fast(surface, fixed_arch, SPHERE_MERIDIAN_SEGMENTS, palette->hairline_strong,
+                          stage_alpha * 0.18f, stage_alpha * 0.06f, true);
+
+    /* 2. Rolled Equator + Inner Hub */
+    struct sphere_projected_point equator_points[SPHERE_EQUATOR_SEGMENTS];
+    for (uint32_t index = 0u; index < SPHERE_EQUATOR_SEGMENTS; index++) {
+        float angle = ((float)index / (float)SPHERE_EQUATOR_SEGMENTS) * FULL_CIRCLE_RADIANS;
+        equator_points[index] = project_sphere_point(
+            SPHERE_RADIUS_PX * sinf(angle), 0.0f, SPHERE_RADIUS_PX * cosf(angle), &rolled_basis);
+    }
+    draw_sphere_ring_fast(surface, equator_points, SPHERE_EQUATOR_SEGMENTS, palette->ink_secondary,
+                          stage_alpha * 0.28f, stage_alpha * 0.08f, false);
+
+    struct sphere_projected_point hub_points[SPHERE_HUB_SEGMENTS];
+    for (uint32_t index = 0u; index < SPHERE_HUB_SEGMENTS; index++) {
+        float angle = ((float)index / (float)SPHERE_HUB_SEGMENTS) * FULL_CIRCLE_RADIANS;
+        hub_points[index] =
+            project_sphere_point(SPHERE_INNER_HUB_RADIUS_PX * sinf(angle), 0.0f,
+                                 SPHERE_INNER_HUB_RADIUS_PX * cosf(angle), &rolled_basis);
+    }
+    draw_sphere_ring_fast(surface, hub_points, SPHERE_HUB_SEGMENTS, palette->hairline_strong,
+                          stage_alpha * 0.20f, stage_alpha * 0.07f, false);
+
+    /* 3. Rolled ticked vertical meridian */
+    struct sphere_projected_point rolled_meridian[SPHERE_MERIDIAN_SEGMENTS];
+    for (uint32_t index = 0u; index < SPHERE_MERIDIAN_SEGMENTS; index++) {
+        float angle = ((float)index / (float)SPHERE_MERIDIAN_SEGMENTS) * FULL_CIRCLE_RADIANS;
+        rolled_meridian[index] = project_sphere_point(
+            0.0f, SPHERE_RADIUS_PX * cosf(angle), SPHERE_RADIUS_PX * sinf(angle), &rolled_basis);
+    }
+    draw_sphere_ring_fast(surface, rolled_meridian, SPHERE_MERIDIAN_SEGMENTS,
+                          palette->telemetry_cyan, stage_alpha * 0.26f, stage_alpha * 0.08f, true);
+
+    for (uint32_t tick_index = 0u; tick_index < SPHERE_MERIDIAN_TICK_COUNT; tick_index++) {
+        float angle = ((float)tick_index / (float)SPHERE_MERIDIAN_TICK_COUNT) * FULL_CIRCLE_RADIANS;
+        struct sphere_projected_point outer_point = project_sphere_point(
+            0.0f, SPHERE_RADIUS_PX * cosf(angle), SPHERE_RADIUS_PX * sinf(angle), &rolled_basis);
+        if (outer_point.depth_norm <= 0.0f) {
+            continue;
+        }
+        float inner_radius = SPHERE_RADIUS_PX * 0.94f;
+        struct sphere_projected_point inner_point = project_sphere_point(
+            0.0f, inner_radius * cosf(angle), inner_radius * sinf(angle), &rolled_basis);
+        float tick_alpha = stage_alpha * render_lerp_f32(0.10f, 0.28f, outer_point.depth_norm);
+        render_draw_line_fast(surface, inner_point.x, inner_point.y, outer_point.x, outer_point.y,
+                              palette->telemetry_cyan, tick_alpha);
+    }
+
+    /* 4. 24 rotating equatorial degree ticks */
+    for (uint32_t tick_index = 0u; tick_index < SPHERE_TICK_COUNT; tick_index++) {
+        float angle = ((float)tick_index / (float)SPHERE_TICK_COUNT) * FULL_CIRCLE_RADIANS;
+        bool is_major = (tick_index % 6u) == 0u;
+        float inner_radius = SPHERE_RADIUS_PX * (is_major ? 0.90f : 0.95f);
+        struct sphere_projected_point outer_point = project_sphere_point(
+            SPHERE_RADIUS_PX * sinf(angle), 0.0f, SPHERE_RADIUS_PX * cosf(angle), &rolled_basis);
+        struct sphere_projected_point inner_point = project_sphere_point(
+            inner_radius * sinf(angle), 0.0f, inner_radius * cosf(angle), &rolled_basis);
+        float depth_factor = (outer_point.depth_norm + 1.0f) * 0.5f;
+        float tick_alpha =
+            stage_alpha * render_lerp_f32(0.06f, is_major ? 0.34f : 0.18f, depth_factor);
+        render_draw_line_fast(surface, inner_point.x, inner_point.y, outer_point.x, outer_point.y,
+                              is_major ? palette->telemetry_cyan : palette->ink_secondary,
+                              tick_alpha);
+    }
+
+    /* 5. 4 rotating radial spokes, bay diamond pads, and bay codes (01..04) */
+    static const char *BAY_CODES[HOME_APP_COUNT] = {"01", "02", "03", "04"};
+    for (uint32_t slot = 0u; slot < HOME_APP_COUNT; slot++) {
+        float angle = (float)slot * (HALF_CIRCLE_RADIANS * 0.5f);
+        float sin_a = sinf(angle);
+        float cos_a = cosf(angle);
+        struct sphere_projected_point hub_point =
+            project_sphere_point(SPHERE_INNER_HUB_RADIUS_PX * sin_a, 0.0f,
+                                 SPHERE_INNER_HUB_RADIUS_PX * cos_a, &rolled_basis);
+        struct sphere_projected_point rim_point = project_sphere_point(
+            SPHERE_RADIUS_PX * sin_a, 0.0f, SPHERE_RADIUS_PX * cos_a, &rolled_basis);
+        float depth_norm = render_clamp_f32((rim_point.depth_norm + 1.0f) * 0.5f, 0.0f, 1.0f);
+
+        float spoke_alpha =
+            stage_alpha * render_lerp_f32(0.07f, 0.26f + velocity_boost * 0.25f, depth_norm);
+        render_draw_line_fast(
+            surface, hub_point.x, hub_point.y, rim_point.x, rim_point.y,
+            rim_point.depth_norm > 0.65f ? palette->telemetry_cyan : palette->hairline_strong,
+            spoke_alpha);
+
+        struct sphere_projected_point pad_point =
+            project_sphere_point(SPHERE_RADIUS_PX * 0.74f * sin_a, 0.0f,
+                                 SPHERE_RADIUS_PX * 0.74f * cos_a, &rolled_basis);
+        float pad_w = 13.0f + 9.0f * depth_norm;
+        float pad_h = 4.5f + 3.5f * depth_norm;
+        bool is_front = rim_point.depth_norm > 0.78f;
+        float pad_alpha = stage_alpha * render_lerp_f32(0.08f, is_front ? 0.36f : 0.20f, depth_norm);
+        uint32_t pad_color = (is_front && detent_flash > 0.10f)
+                                 ? palette->signal_highlight
+                                 : (is_front ? palette->telemetry_cyan : palette->ink_secondary);
+        render_draw_line_fast(surface, pad_point.x, pad_point.y - pad_h, pad_point.x + pad_w,
+                              pad_point.y, pad_color, pad_alpha);
+        render_draw_line_fast(surface, pad_point.x + pad_w, pad_point.y, pad_point.x,
+                              pad_point.y + pad_h, pad_color, pad_alpha);
+        render_draw_line_fast(surface, pad_point.x, pad_point.y + pad_h, pad_point.x - pad_w,
+                              pad_point.y, pad_color, pad_alpha);
+        render_draw_line_fast(surface, pad_point.x - pad_w, pad_point.y, pad_point.x,
+                              pad_point.y - pad_h, pad_color, pad_alpha);
+
+        if (rim_point.depth_norm > -0.15f) {
+            struct sphere_projected_point label_point =
+                project_sphere_point(SPHERE_RADIUS_PX * 0.87f * sin_a, 0.0f,
+                                     SPHERE_RADIUS_PX * 0.87f * cos_a, &rolled_basis);
+            float label_alpha =
+                stage_alpha *
+                render_lerp_f32(0.06f, 0.34f, render_clamp_f32(rim_point.depth_norm, 0.0f, 1.0f));
+            uint32_t label_color = (is_front && detent_flash > 0.15f) ? palette->signal_highlight
+                                                                      : palette->ink_secondary;
+            render_draw_text_alpha(surface, FONT_STYLE_MONO_8, BAY_CODES[slot], label_point.x,
+                                   label_point.y, TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE,
+                                   label_color, label_alpha);
+        }
+    }
+
+    /* 6. Stationary front-center detent lock triangle */
+    struct sphere_projected_point front_point =
+        project_sphere_point(0.0f, 0.0f, SPHERE_RADIUS_PX, &fixed_basis);
+    uint32_t lock_color =
+        detent_flash > 0.08f ? palette->signal_highlight : palette->telemetry_cyan;
+    float lock_alpha = render_clamp_f32(
+        stage_alpha * (0.36f + velocity_boost * 0.35f + detent_flash * 0.55f), 0.0f, 0.95f);
+    struct point_2d lock_triangle[3] = {
+        {front_point.x, front_point.y + 2.0f},
+        {front_point.x - 5.0f, front_point.y + 9.0f},
+        {front_point.x + 5.0f, front_point.y + 9.0f},
+    };
+    render_draw_filled_convex_polygon_fast(surface, lock_triangle, 3u, lock_color, lock_alpha);
+}
+
 static void draw_home_stage(const struct framebuffer_surface *surface,
                             const struct home_render_snapshot *snapshot,
                             const struct appearance_palette *palette, bool is_dark,
@@ -859,62 +1181,8 @@ static void draw_home_stage(const struct framebuffer_surface *surface,
         return;
     }
 
-    /* Rim sheen arcs (no ticks) */
-    uint32_t upper_sheen = is_dark ? 0xFFEBF4FFu : 0xFFFFFFFFu;
-    float upper_alpha = is_dark ? 0.16f : 0.72f;
-    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 175.0f, 2.0f,
-                       -HALF_CIRCLE_RADIANS * 0.84f, -HALF_CIRCLE_RADIANS * 0.30f, upper_sheen,
-                       chrome_alpha * upper_alpha);
-    render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 175.0f, 1.6f,
-                       HALF_CIRCLE_RADIANS * 0.14f, HALF_CIRCLE_RADIANS * 0.44f,
-                       palette->signal_highlight, chrome_alpha * (is_dark ? 0.22f : 0.24f));
-
-    /* 4-row + 11-rail scrolling perspective floor */
-    static const float ROW_RATIOS[4] = {0.0f, 0.36f, 0.74f, 1.0f};
-    uint32_t floor_color = is_dark ? 0xFFC4DAFAu : 0xFF2E343Eu;
-    float floor_base_alpha = is_dark ? 0.14f : 0.13f;
-
-    for (uint32_t row = 0u; row < 4u; row++) {
-        float ratio = ROW_RATIOS[row];
-        float row_y = render_lerp_f32(202.0f, 232.0f, ratio);
-        float half_span = render_lerp_f32(96.0f, 134.0f, ratio);
-        float row_alpha = chrome_alpha * floor_base_alpha *
-                          render_lerp_f32(0.35f, 0.85f, 1.0f - fabsf(ratio - 0.5f) * 1.4f);
-        render_draw_line_fast(surface, (float)SCREEN_CENTER_X - half_span, row_y,
-                              (float)SCREEN_CENTER_X + half_span, row_y, floor_color, row_alpha);
-    }
-
-    float fractional_shift = fmodf(snapshot->scroll_position, 1.0f);
-    if (fractional_shift < 0.0f) {
-        fractional_shift += 1.0f;
-    }
-    for (int32_t rail = -5; rail <= 5; rail++) {
-        float base_offset = ((float)rail - fractional_shift) * 36.0f;
-        float edge_fade = 1.0f - render_normalize_range(fabsf(base_offset), 86.0f, 162.0f);
-        if (edge_fade <= 0.02f) {
-            continue;
-        }
-        float top_x = (float)SCREEN_CENTER_X + base_offset * 0.56f;
-        float bottom_x = (float)SCREEN_CENTER_X + base_offset * 1.18f;
-        render_draw_line_fast(surface, top_x, 202.0f, bottom_x, 232.0f, floor_color,
-                              chrome_alpha * floor_base_alpha * edge_fade * 0.75f);
-    }
-
-    /* Floating caustic reflection */
-    int32_t center_slot = (int32_t)lroundf(snapshot->scroll_position);
-    float hero_bob_y = sinf(snapshot->elapsed_seconds * 1.9f + (float)center_slot * 1.3f) * 3.2f;
-    float reflection_scale = 1.0f - hero_bob_y * 0.025f;
-    uint32_t outer_fill = is_dark ? palette->signal_highlight : 0xFF2E343Eu;
-    render_draw_filled_ellipse_aa(surface, (float)SCREEN_CENTER_X, 216.0f,
-                                  40.0f * reflection_scale, 8.5f * reflection_scale, 0.0f,
-                                  outer_fill, chrome_alpha * 0.07f);
-    render_draw_stroked_ellipse_aa(surface, (float)SCREEN_CENTER_X, 216.0f,
-                                   40.0f * reflection_scale, 8.5f * reflection_scale, 0.0f, 1.0f,
-                                   palette->signal_highlight, chrome_alpha * 0.42f);
-    uint32_t inner_fill = is_dark ? 0xFFF5F6F8u : 0xFFFFFFFFu;
-    render_draw_filled_ellipse_aa(surface, (float)SCREEN_CENTER_X, 216.0f,
-                                  21.0f * reflection_scale, 4.2f * reflection_scale, 0.0f,
-                                  inner_fill, chrome_alpha * (is_dark ? 0.14f : 0.45f));
+    draw_home_far_dither_glitch(surface, snapshot, palette, chrome_alpha);
+    draw_home_rolling_sphere(surface, snapshot, palette, chrome_alpha);
 
     /* Top status beacon */
     char beacon_text[48];
@@ -959,26 +1227,46 @@ static void draw_home_bottom_chord(const struct framebuffer_surface *surface,
                                                                     0.92f))) +
         render_lerp_f32(0.0f, 24.0f, exit_progress);
 
-    int32_t nearest_slot = (int32_t)lroundf(snapshot->scroll_position);
-    float offset = snapshot->scroll_position - (float)nearest_slot;
-    float crossfade_alpha = render_clamp_f32(1.0f - fabsf(offset) * 1.75f, 0.0f, 1.0f);
-    float horizontal_shift_x = -offset * 26.0f;
+    int32_t center_slot = (int32_t)lroundf(snapshot->scroll_position);
+    struct clip_rect subtitle_clip = {
+        .left_x = HOME_TITLE_CLIP_LEFT_X,
+        .top_y = HOME_SUBTITLE_CLIP_TOP_Y,
+        .right_x = HOME_TITLE_CLIP_RIGHT_X,
+        .bottom_y = HOME_SUBTITLE_CLIP_BOTTOM_Y,
+    };
 
-    enum home_app_id active_app = (enum home_app_id)home_wrap_app_slot(nearest_slot);
-    float text_alpha = chord_alpha * crossfade_alpha;
-    if (text_alpha > ALPHA_VISIBILITY_THRESHOLD) {
-        render_draw_text_alpha(surface, FONT_STYLE_DISPLAY_22, resolve_app_title(active_app),
-                               (float)SCREEN_CENTER_X + horizontal_shift_x, 248.0f + drift_y,
-                               TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, palette->ink_primary,
-                               text_alpha);
+    for (int32_t slot_offset = -1; slot_offset <= 1; slot_offset++) {
+        int32_t virtual_slot = center_slot + slot_offset;
+        float delta_slot = (float)virtual_slot - snapshot->scroll_position;
+        float abs_delta = fabsf(delta_slot);
+        float title_alpha = chord_alpha * render_home_compute_title_fade(abs_delta);
+        float subtitle_alpha = chord_alpha * render_home_compute_subtitle_fade(abs_delta);
+        if (title_alpha <= ALPHA_VISIBILITY_THRESHOLD &&
+            subtitle_alpha <= ALPHA_VISIBILITY_THRESHOLD) {
+            continue;
+        }
 
-        char subtitle[160];
-        format_app_subtitle(active_app, &snapshot->telemetry, snapshot->appearance_mode, subtitle,
-                            sizeof(subtitle));
-        render_draw_marquee_text(surface, FONT_STYLE_MONO_10, subtitle,
-                                 (float)SCREEN_CENTER_X + horizontal_shift_x, 272.0f + drift_y,
-                                 232.0f, snapshot->elapsed_seconds, palette->ink_secondary,
-                                 text_alpha);
+        float item_x = (float)SCREEN_CENTER_X + delta_slot * 128.0f;
+        float clamped_abs_delta = abs_delta < 1.5f ? abs_delta : 1.5f;
+        float item_y = 248.0f + clamped_abs_delta * 8.0f + drift_y;
+        enum home_app_id app_id = (enum home_app_id)home_wrap_app_slot(virtual_slot);
+
+        if (title_alpha > ALPHA_VISIBILITY_THRESHOLD) {
+            render_draw_text_clipped_alpha(
+                surface, FONT_STYLE_DISPLAY_22, resolve_app_title(app_id), item_x, item_y,
+                TEXT_ALIGN_CENTER, TEXT_BASELINE_MIDDLE, HOME_TITLE_CLIP_LEFT_X,
+                HOME_TITLE_CLIP_RIGHT_X, palette->ink_primary, title_alpha);
+        }
+
+        if (subtitle_alpha > ALPHA_VISIBILITY_THRESHOLD) {
+            char subtitle[160];
+            format_app_subtitle(app_id, &snapshot->telemetry, snapshot->appearance_mode, subtitle,
+                                sizeof(subtitle));
+            render_draw_marquee_text_rect_clipped(
+                surface, FONT_STYLE_MONO_10, subtitle, item_x, item_y + 24.0f, 232.0f,
+                snapshot->elapsed_seconds, &subtitle_clip, palette->ink_secondary,
+                subtitle_alpha);
+        }
     }
 
     /* 4 cyclic morphing page bars */
@@ -1230,7 +1518,7 @@ void render_draw_home_with_library_frame(const struct framebuffer_surface *surfa
 
     if (snapshot->active_screen == ACTIVE_SCREEN_HOME && snapshot->entry_progress < 0.48f) {
         float bg_fade = 1.0f - render_ease_out_cubic(
-                                   render_normalize_range(snapshot->entry_progress, 0.0f, 0.46f));
+                                   render_normalize_range(snapshot->entry_progress, 0.0f, 0.45f));
         render_draw_boot_iso_background(surface, snapshot->elapsed_seconds, bg_fade, false,
                                         palette);
     }
@@ -1253,9 +1541,12 @@ void render_draw_home_with_library_frame(const struct framebuffer_surface *surfa
     }
 
     float entry_chrome =
-        render_ease_out_cubic(render_normalize_range(snapshot->entry_progress, 0.15f, 0.85f));
+        render_ease_out_cubic(render_normalize_range(snapshot->entry_progress, 0.10f, 0.90f));
+    float stage_fade_end =
+        (snapshot->launched_app_id == HOME_APP_LIBRARY) ? HOME_LIBRARY_DIVE_STAGE_FADE_END : 0.42f;
     float launch_chrome = 1.0f - render_ease_in_out_cubic(
-                                     render_normalize_range(snapshot->launch_progress, 0.0f, 0.45f));
+                                     render_normalize_range(snapshot->launch_progress, 0.0f,
+                                                            stage_fade_end));
     float chrome_alpha = entry_chrome * launch_chrome;
 
     float entry_chord =
