@@ -623,6 +623,17 @@ void keyboard_controller_step(struct keyboard_controller *controller, float delt
     controller->background_carriage_position +=
         (controller->background_carriage_target - controller->background_carriage_position) *
         fminf(1.0f, clamped_delta_seconds * 14.0f);
+    /* One-shot Shift raises a single layer. Caps exposes the second layer. */
+    float target_lift = 0.0f;
+    if (controller->page == KEYBOARD_PAGE_ABC) {
+        if (controller->shift_state == KEYBOARD_SHIFT_ONESHOT) {
+            target_lift = KEYBOARD_SHIFT_LIFT_PX;
+        } else if (controller->shift_state == KEYBOARD_SHIFT_CAPS) {
+            target_lift = KEYBOARD_CAPS_LIFT_PX;
+        }
+    }
+    controller->background_keycap_lift += (target_lift - controller->background_keycap_lift) *
+                                          fminf(1.0f, clamped_delta_seconds * 12.0f);
     if (controller->background_strike_impulse > 0.0f) {
         controller->background_strike_impulse =
             fmaxf(0.0f, controller->background_strike_impulse - clamped_delta_seconds * 5.0f);

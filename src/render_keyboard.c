@@ -16,8 +16,8 @@
 #define SWITCH_TAPE_PITCH_Y 32.0f
 #define SWITCH_TAPE_CAP_WIDTH 22.0f
 #define SWITCH_TAPE_CAP_HEIGHT 15.0f
-#define SWITCH_TAPE_FACE_ALPHA 0.42f
-#define SWITCH_TAPE_OUTLINE_ALPHA 0.55f
+#define SWITCH_TAPE_FACE_ALPHA 0.525f
+#define SWITCH_TAPE_OUTLINE_ALPHA 0.6875f
 #define SWITCH_TAPE_ORIGIN_Y 116.0f
 #define SWITCH_TAPE_ROWS 5
 #define SWITCH_TAPE_COLS 13
@@ -65,14 +65,66 @@ static void draw_midpoint_circle_1px(const struct framebuffer_surface *surface, 
     }
 }
 
-static void draw_keycap_outline(const struct framebuffer_surface *surface, float left, float top,
-                                uint32_t color, float alpha) {
+/* Cover only the two neighboring pixels along the minor axis of a one-pixel stroke. */
+static void draw_outline(const struct framebuffer_surface *surface, float start_x, float start_y,
+                         float end_x, float end_y, uint32_t color, float alpha) {
+    bool steep = fabsf(end_y - start_y) > fabsf(end_x - start_x);
+    float start = steep ? start_y : start_x;
+    float end = steep ? end_y : end_x;
+    float minor_start = steep ? start_x : start_y;
+    float minor_end = steep ? end_x : end_y;
+    if (start > end) {
+        float swap = start;
+        start = end;
+        end = swap;
+        swap = minor_start;
+        minor_start = minor_end;
+        minor_end = swap;
+    }
+    if (end <= start) {
+        return;
+    }
+    const int32_t subpixels = 256;
+    float slope = (minor_end - minor_start) / (end - start);
+    int32_t first = (int32_t)ceilf(start);
+    int32_t last = (int32_t)ceilf(end);
+    int32_t position = (int32_t)lroundf((minor_start + (first - start) * slope) * subpixels);
+    int32_t step = (int32_t)lroundf(slope * subpixels);
+    int32_t opacity = (int32_t)lroundf(alpha * 255);
+    for (int32_t major = first; major < last; major++, position += step) {
+        int32_t minor = position >> 8;
+        int32_t fraction = position - minor * subpixels;
+        uint8_t neighbor = (uint8_t)((opacity * fraction + subpixels / 2) / subpixels);
+        render_blend_pixel(surface, steep ? minor : major, steep ? major : minor, color, opacity - neighbor);
+        render_blend_pixel(surface, steep ? minor + 1 : major, steep ? major : minor + 1, color, neighbor);
+    }
+}
+
+static void draw_keycap(const struct framebuffer_surface *surface, float left, float base_top,
+                        float lift, const struct appearance_palette *palette, float feather) {
     float right = left + SWITCH_TAPE_CAP_WIDTH;
-    float bottom = top + SWITCH_TAPE_CAP_HEIGHT;
-    render_draw_line_fast(surface, left, top, right, top, color, alpha);
-    render_draw_line_fast(surface, right, top + 1, right, bottom, color, alpha);
-    render_draw_line_fast(surface, right - 1, bottom, left, bottom, color, alpha);
-    render_draw_line_fast(surface, left, bottom - 1, left, top + 1, color, alpha);
+    float top = base_top - lift;
+    float face_bottom = top + SWITCH_TAPE_CAP_HEIGHT;
+    float base_bottom = base_top + SWITCH_TAPE_CAP_HEIGHT;
+    float alpha = SWITCH_TAPE_OUTLINE_ALPHA * feather;
+    render_draw_filled_rect_alpha(surface, left, top, SWITCH_TAPE_CAP_WIDTH, SWITCH_TAPE_CAP_HEIGHT,
+                                  palette->surface, SWITCH_TAPE_FACE_ALPHA * feather);
+    draw_outline(surface, left, top, right, top, palette->hairline_strong, alpha);
+    draw_outline(surface, left, top, left, base_bottom, palette->hairline_strong, alpha);
+    draw_outline(surface, right, top, right, base_bottom, palette->hairline_strong, alpha);
+    draw_outline(surface, left, face_bottom, right, face_bottom, palette->hairline_strong, alpha);
+    /* Fade in each exposed edge as the face clears it, including on a mid-lift reversal. */
+    if (lift > 0.0f) {
+        draw_outline(surface, left, base_bottom, right, base_bottom, palette->hairline_strong,
+                     alpha * fminf(1.0f, lift));
+    }
+    float collar_alpha = render_clamp_f32((lift - KEYBOARD_SHIFT_LIFT_PX) /
+                                          (KEYBOARD_CAPS_LIFT_PX - KEYBOARD_SHIFT_LIFT_PX), 0, 1);
+    if (collar_alpha > 0.0f) {
+        float middle = face_bottom + lift * 0.5f;
+        draw_outline(surface, left + 1, middle, right - 1, middle, palette->telemetry_cyan,
+                     alpha * collar_alpha);
+    }
 }
 
 static void draw_switch_tape_background(const struct framebuffer_surface *surface,
@@ -122,12 +174,8 @@ static void draw_switch_tape_background(const struct framebuffer_surface *surfac
                 }
             }
 
-            float tile_top = cap_top_y + depression_px;
-            render_draw_filled_rect_alpha(surface, cap_left_x, tile_top, SWITCH_TAPE_CAP_WIDTH,
-                                          SWITCH_TAPE_CAP_HEIGHT, palette->surface,
-                                          SWITCH_TAPE_FACE_ALPHA * feather_alpha);
-            draw_keycap_outline(surface, cap_left_x, tile_top, palette->hairline_strong,
-                                SWITCH_TAPE_OUTLINE_ALPHA * feather_alpha);
+            draw_keycap(surface, cap_left_x, cap_top_y + depression_px,
+                        controller->background_keycap_lift, palette, feather_alpha);
         }
     }
 }
@@ -369,41 +417,6 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
         draw_label(surface, FONT_STYLE_MONO_9, status_message, 180.0f, 92.0f,
                                palette->ink_secondary,
                                0.88f);
-    }
-}
-
-/* Cover only the two neighboring pixels along the minor axis of a one-pixel stroke. */
-static void draw_outline(const struct framebuffer_surface *surface, float start_x, float start_y,
-                         float end_x, float end_y, uint32_t color, float alpha) {
-    bool steep = fabsf(end_y - start_y) > fabsf(end_x - start_x);
-    float start = steep ? start_y : start_x;
-    float end = steep ? end_y : end_x;
-    float minor_start = steep ? start_x : start_y;
-    float minor_end = steep ? end_x : end_y;
-    if (start > end) {
-        float swap = start;
-        start = end;
-        end = swap;
-        swap = minor_start;
-        minor_start = minor_end;
-        minor_end = swap;
-    }
-    if (end <= start) {
-        return;
-    }
-    const int32_t subpixels = 256;
-    float slope = (minor_end - minor_start) / (end - start);
-    int32_t first = (int32_t)ceilf(start);
-    int32_t last = (int32_t)ceilf(end);
-    int32_t position = (int32_t)lroundf((minor_start + (first - start) * slope) * subpixels);
-    int32_t step = (int32_t)lroundf(slope * subpixels);
-    int32_t opacity = (int32_t)lroundf(alpha * 255);
-    for (int32_t major = first; major < last; major++, position += step) {
-        int32_t minor = position >> 8;
-        int32_t fraction = position - minor * subpixels;
-        uint8_t neighbor = (uint8_t)((opacity * fraction + subpixels / 2) / subpixels);
-        render_blend_pixel(surface, steep ? minor : major, steep ? major : minor, color, opacity - neighbor);
-        render_blend_pixel(surface, steep ? minor + 1 : major, steep ? major : minor + 1, color, neighbor);
     }
 }
 

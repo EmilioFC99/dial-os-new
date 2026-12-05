@@ -50,6 +50,8 @@
 #define KEYBOARD_BACKSPACE_REPEAT_INTERVAL_SECONDS 0.095f
 #define KEYBOARD_DIACRITIC_HOLD_SECONDS 0.525f
 #define KEYBOARD_DIACRITIC_CHARGE_START_SECONDS 0.15f
+#define KEYBOARD_SHIFT_LIFT_PX 2.2f
+#define KEYBOARD_CAPS_LIFT_PX 4.0f
 #define KEYBOARD_SPACE_HOLD_SECONDS 0.36f
 #define KEYBOARD_CURSOR_PX_PER_CHAR 28.0f
 #define KEYBOARD_CURSOR_EDGE_LEFT_SLOW_X 72
@@ -205,6 +207,7 @@ struct keyboard_controller {
     float background_strike_impulse;
     int32_t background_strike_direction;
     float background_finger_press;
+    float background_keycap_lift;
     float viewport_scroll_px;
 
     struct keyboard_ripple ripples[KEYBOARD_RIPPLE_CAPACITY];

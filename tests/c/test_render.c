@@ -1107,19 +1107,34 @@ static void test_keyboard_clean_background_across_shift(void) {
     for (int32_t mode = APPEARANCE_MODE_DARK; mode <= APPEARANCE_MODE_LIGHT; mode++) {
         const struct appearance_palette *palette = theme_get_palette(mode);
         render_fill_canvas(&tile, palette->canvas);
-        render_draw_filled_rect_alpha(&tile, 97, 108.5f, 22, 15, palette->surface, 0.42f);
-        render_draw_line_fast(&tile, 97, 108.5f, 119, 108.5f, palette->hairline_strong, 0.55f);
+        render_draw_filled_rect_alpha(&tile, 97, 108.5f, 22, 15, palette->surface, 0.525f);
+        uint32_t settled_edges[4];
         for (size_t phase = 0; phase < sizeof(shifts) / sizeof(shifts[0]); phase++) {
             keyboard.shift_state = shifts[phase];
-            for (int32_t frame = 0; frame < 12; frame++) {
-                keyboard_controller_step(&keyboard, 0.05f);
+            uint32_t first_edge = 0;
+            for (int32_t frame = 0; frame < 60; frame++) {
+                keyboard_controller_step(&keyboard, 1.0f / 60.0f);
                 render_draw_keyboard_frame(&surface, &keyboard, mode);
-                for (uint32_t row = 109; row <= 122; row++) {
-                    size_t start = render_map_coordinate_180(row) * SCREEN_WIDTH + render_map_coordinate_180(117);
-                    TEST_ASSERT_TRUE(memcmp(pixels + start, reference + start, 19 * sizeof(*pixels)) == 0);
+                size_t center = render_map_coordinate_180(116) * SCREEN_WIDTH + render_map_coordinate_180(116);
+                TEST_ASSERT_TRUE(memcmp(pixels + center, reference + center, 17 * sizeof(*pixels)) == 0);
+                uint32_t edge = 0;
+                for (uint32_t row = 104; row <= 110; row++) {
+                    edge = edge * 31u + pixels[render_map_coordinate_180(row) * SCREEN_WIDTH +
+                                              render_map_coordinate_180(108)];
+                }
+                if (frame == 0) {
+                    first_edge = edge;
+                }
+                if (frame == 59) {
+                    settled_edges[phase] = edge;
+                    if (phase > 0) {
+                        TEST_ASSERT_TRUE(first_edge != edge);
+                        TEST_ASSERT_TRUE(settled_edges[phase - 1] != edge);
+                    }
                 }
             }
         }
+        TEST_ASSERT_EQ_U32(settled_edges[0], settled_edges[3]);
     }
 }
 
