@@ -666,10 +666,6 @@ static void draw_resting_center_iris(const struct framebuffer_surface *surface,
                                          confirm_valid ? palette->signal_highlight
                                                        : palette->hairline_strong,
                                          0.95f);
-    render_draw_rect_corner_brackets(surface, confirm_left_x - 3.0f, confirm_top_y - 3.0f,
-                                     half_size * 2.0f + 6.0f, half_size * 2.0f + 6.0f, 6.0f, 1.0f,
-                                     confirm_valid ? palette->signal_highlight : palette->hairline,
-                                     0.70f);
     /* Checkmark glyph */
     render_draw_line_aa(surface, KEYBOARD_UTILITY_CENTER_X - 9.0f, KEYBOARD_UTILITY_CENTER_Y + 1.0f,
                           KEYBOARD_UTILITY_CENTER_X - 2.0f, KEYBOARD_UTILITY_CENTER_Y + 8.0f, 1.3f, confirm_ink, 1.0f);

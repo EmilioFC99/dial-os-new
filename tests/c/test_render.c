@@ -1146,6 +1146,12 @@ static void test_keyboard_control_polarity(void) {
     controller.entry_progress = 1.0f;
     const struct appearance_palette *palette = theme_get_palette(APPEARANCE_MODE_DARK);
     TEST_ASSERT_EQ_U32(palette->ink_primary, keyboard_region_signature(&controller, 138, 246, 1, 1));
+    controller.status.is_valid = true;
+    uint32_t upper_corner = keyboard_region_signature(&controller, 150, 170, 6, 6);
+    uint32_t lower_corner = keyboard_region_signature(&controller, 205, 225, 6, 6);
+    controller.status.is_valid = false;
+    TEST_ASSERT_EQ_U32(upper_corner, keyboard_region_signature(&controller, 150, 170, 6, 6));
+    TEST_ASSERT_EQ_U32(lower_corner, keyboard_region_signature(&controller, 205, 225, 6, 6));
     controller.active_sector_index = 0;
     TEST_ASSERT_EQ_U32(palette->signal_highlight, keyboard_region_signature(&controller, 44, 170, 1, 1));
 }
