@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static void assert_full_canvas_and_content_present(const uint32_t *pixels, uint32_t stride_pixels,
@@ -1873,8 +1874,28 @@ static void test_library_dive_culls_stage_and_cube_overdraw(void) {
     free(pixels);
 }
 
+/* Compare CPU work on the same host so the budget scales with the test machine. */
+static clock_t measure_arc_batch(float sweep) {
+    static uint32_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    struct framebuffer_surface surface = {pixels, SCREEN_WIDTH};
+    clock_t start = clock();
+    for (unsigned frame = 0; frame < 160; frame++) {
+        float angle = (float)frame * 0.04f;
+        render_draw_arc_aa(&surface, SCREEN_CENTER_X, SCREEN_CENTER_Y, 175.0f, 2.0f,
+                           angle, angle + sweep, 0xFFFFFFFFu, 0.75f);
+    }
+    return clock() - start;
+}
+
+static void test_short_arc_render_cost(void) {
+    clock_t full_circle = measure_arc_batch(FULL_CIRCLE_RADIANS);
+    clock_t short_arc = measure_arc_batch(0.08f);
+    TEST_ASSERT_TRUE(short_arc < full_circle / 2);
+}
+
 void run_render_tests(void) {
     printf("Suite: render\n");
+    RUN_TEST(test_short_arc_render_cost);
     RUN_TEST(test_coordinate_mapping_and_circles);
     RUN_TEST(test_theme_palettes_and_font_atlas);
     RUN_TEST(test_all_screens_dark_and_light_with_custom_stride);

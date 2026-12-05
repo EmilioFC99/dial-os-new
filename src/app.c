@@ -1623,6 +1623,14 @@ void app_handle_touch_event(struct app_runtime *runtime, const struct touch_even
     }
 }
 
+/* Anchor pacing to the tick start so an over-budget render can resume immediately. */
+static void schedule_next_frame(struct app_runtime *runtime, uint64_t tick_start_ns) {
+    runtime->next_frame_ns += BOOT_FRAME_PERIOD_NS;
+    if (runtime->next_frame_ns <= tick_start_ns) {
+        runtime->next_frame_ns = tick_start_ns + BOOT_FRAME_PERIOD_NS;
+    }
+}
+
 void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
     if (runtime == NULL || runtime->platform == NULL || runtime->shutting_down) {
         return;
@@ -1831,10 +1839,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                 runtime->max_frame_ms = frame_ms;
             }
             runtime->animation_frames++;
-            runtime->next_frame_ns += BOOT_FRAME_PERIOD_NS;
-            if (runtime->next_frame_ns <= frame_end_ns) {
-                runtime->next_frame_ns = frame_end_ns + BOOT_FRAME_PERIOD_NS;
-            }
+            schedule_next_frame(runtime, now_ns);
         }
         return;
     }
@@ -2080,10 +2085,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                 flush_runtime_logs(runtime, false);
             }
 
-            runtime->next_frame_ns += BOOT_FRAME_PERIOD_NS;
-            if (runtime->next_frame_ns <= now_ns) {
-                runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
-            }
+            schedule_next_frame(runtime, now_ns);
         }
     }
 }

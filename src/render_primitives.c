@@ -276,6 +276,31 @@ void render_draw_arc_aa(const struct framebuffer_surface *surface, float center_
     int32_t min_y = clamp_pixel_y(center_y - outer_margin);
     int32_t max_y = clamp_pixel_y(center_y + outer_margin);
 
+    int32_t min_x = 0;
+    int32_t max_x = (int32_t)SCREEN_WIDTH - 1;
+    if (sweep < HALF_CIRCLE_RADIANS) {
+        /* The midpoint tangent bounds travel by r*sin(sweep/2). The inward
+         * displacement from that tangent is at most r*(1-cos(sweep/2)). */
+        float half_sweep = sweep * 0.5f;
+        float middle_angle = start_angle + half_sweep;
+        float direction_x = cosf(middle_angle);
+        float direction_y = sinf(middle_angle);
+        float tangent_extent = radius * sinf(half_sweep);
+        float inward_extent = radius * (1.0f - cosf(half_sweep));
+        /* Include radial antialiasing and the half-pixel angular end caps. */
+        float margin = half_width + 1.5f;
+        float middle_x = center_x + radius * direction_x;
+        float middle_y = center_y + radius * direction_y;
+        float chord_x = middle_x - inward_extent * direction_x;
+        float chord_y = middle_y - inward_extent * direction_y;
+        float extent_x = fabsf(direction_y) * tangent_extent + margin;
+        float extent_y = fabsf(direction_x) * tangent_extent + margin;
+        min_x = clamp_pixel_x(fminf(middle_x, chord_x) - extent_x);
+        max_x = clamp_pixel_x(fmaxf(middle_x, chord_x) + extent_x);
+        min_y = clamp_pixel_y(fminf(middle_y, chord_y) - extent_y);
+        max_y = clamp_pixel_y(fmaxf(middle_y, chord_y) + extent_y);
+    }
+
     for (int32_t pixel_y = min_y; pixel_y <= max_y; pixel_y++) {
         float offset_y = (float)pixel_y - center_y;
         int32_t spans[2][2];
@@ -283,6 +308,12 @@ void render_draw_arc_aa(const struct framebuffer_surface *surface, float center_
                                   &spans[0][1], &spans[1][0], &spans[1][1]);
 
         for (int32_t span_index = 0; span_index < 2; span_index++) {
+            if (spans[span_index][0] < min_x) {
+                spans[span_index][0] = min_x;
+            }
+            if (spans[span_index][1] > max_x) {
+                spans[span_index][1] = max_x;
+            }
             for (int32_t pixel_x = spans[span_index][0]; pixel_x <= spans[span_index][1];
                  pixel_x++) {
                 float offset_x = (float)pixel_x - center_x;

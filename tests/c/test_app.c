@@ -28,6 +28,7 @@ struct fake_platform_context {
     uint64_t now_ns;
     uint32_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
     uint32_t present_count;
+    uint64_t present_duration_ns;
     uint8_t last_brightness;
     bool is_sleeping;
     bool ipc_fail_next;
@@ -77,6 +78,7 @@ static void fake_present_surface(void *context) {
     struct fake_platform_context *fake = (struct fake_platform_context *)context;
     record_call(fake, CALL_PRESENT_SURFACE);
     fake->present_count++;
+    fake->now_ns += fake->present_duration_ns;
 }
 
 static void fake_set_brightness(void *context, uint8_t brightness) {
@@ -1517,7 +1519,29 @@ static void test_power_wake_resets_perf_window_counters(void) {
     app_destroy(&runtime);
 }
 
+static void test_boot_frame_overrun_resumes_without_extra_sleep(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+
+    fake.present_duration_ns = BOOT_FRAME_PERIOD_NS;
+    fake.now_ns = runtime.next_frame_ns;
+    app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_EQ_I32(0, app_compute_poll_timeout_ms(&runtime, fake.now_ns));
+
+    fake.present_duration_ns = BOOT_FRAME_PERIOD_NS + NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_EQ_I32(0, app_compute_poll_timeout_ms(&runtime, fake.now_ns));
+
+    fake.present_duration_ns = 0;
+    app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_TRUE(app_compute_poll_timeout_ms(&runtime, fake.now_ns) > 0);
+}
+
 void run_app_tests(void) {
+    RUN_TEST(test_boot_frame_overrun_resumes_without_extra_sleep);
     printf("Suite: app\n");
     RUN_TEST(test_crash_formatting_and_count_parsing);
     RUN_TEST(test_crash_atomic_files_and_readonly_fallback);
