@@ -16,8 +16,8 @@
 #define SWITCH_TAPE_PITCH_Y 32.0f
 #define SWITCH_TAPE_CAP_WIDTH 22.0f
 #define SWITCH_TAPE_CAP_HEIGHT 15.0f
-#define SWITCH_TAPE_FACE_ALPHA 0.525f
-#define SWITCH_TAPE_OUTLINE_ALPHA 0.6875f
+#define SWITCH_TAPE_FACE_ALPHA 0.39375f
+#define SWITCH_TAPE_OUTLINE_ALPHA 0.515625f
 #define SWITCH_TAPE_ORIGIN_Y 116.0f
 #define SWITCH_TAPE_ROWS 5
 #define SWITCH_TAPE_COLS 13
@@ -331,18 +331,13 @@ static void draw_top_dome(const struct framebuffer_surface *surface,
         render_draw_filled_rect_alpha(surface, column, 102, 5, 3, divider_color, 1.0f);
     }
     const char *title = controller->title[0] ? controller->title : "TEXT INPUT";
-    const char *badge = keyboard_get_mode_badge_text(controller);
-    float title_width = fminf(104, keyboard_text_width(FONT_STYLE_MONO_9, title));
-    float badge_width = 10 + keyboard_text_width(FONT_STYLE_MONO_8, badge);
-    float title_left = 180 - (title_width + 6 + badge_width) * 0.5f;
-    float badge_left = title_left + title_width + 6;
+    const float title_width = fminf(152, keyboard_text_width(FONT_STYLE_MONO_9, title) -
+                                            KEYBOARD_LETTER_GAP_PX);
+    const float title_left = roundf(KEYBOARD_DIAL_CENTER_X - title_width * 0.5f);
+    const float title_right = title_left + title_width;
     render_draw_filled_rect_alpha(surface, title_left - 8, 28, 3, 4, palette->telemetry_cyan, 1);
-    render_draw_filled_rect_alpha(surface, badge_left + badge_width + 5, 30, 4, 1, palette->hairline_strong, 1);
-    draw_letters(surface, FONT_STYLE_MONO_9, title, title_left, 30, badge_left - 6,
-                 palette->ink_secondary, 1);
-    render_draw_filled_rect_alpha(surface, badge_left, 24, badge_width, 13, palette->ink_primary, 1);
-    draw_label(surface, FONT_STYLE_MONO_8, badge, badge_left + badge_width * 0.5f, 30,
-                           palette->canvas, 1);
+    render_draw_filled_rect_alpha(surface, title_right + 5, 30, 4, 1, palette->hairline_strong, 1);
+    draw_letters(surface, FONT_STYLE_MONO_9, title, title_left, 30, title_right, palette->ink_secondary, 1);
 
     /* Micro-OLED text cavity */
     float box_left_x = MICRO_OLED_LEFT_X + jitter_offset_x;

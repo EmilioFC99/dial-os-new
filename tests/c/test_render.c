@@ -1107,7 +1107,7 @@ static void test_keyboard_clean_background_across_shift(void) {
     for (int32_t mode = APPEARANCE_MODE_DARK; mode <= APPEARANCE_MODE_LIGHT; mode++) {
         const struct appearance_palette *palette = theme_get_palette(mode);
         render_fill_canvas(&tile, palette->canvas);
-        render_draw_filled_rect_alpha(&tile, 97, 108.5f, 22, 15, palette->surface, 0.525f);
+        render_draw_filled_rect_alpha(&tile, 97, 108.5f, 22, 15, palette->surface, 0.525f * 0.75f);
         uint32_t settled_edges[4];
         for (size_t phase = 0; phase < sizeof(shifts) / sizeof(shifts[0]); phase++) {
             keyboard.shift_state = shifts[phase];
@@ -1262,7 +1262,14 @@ static void test_keyboard_edit_feedback(void) {
     controller.hovered_key_index = -1;
     uint32_t lowercase = keyboard_region_signature(&controller, 80, 20, 200, 22);
     controller.shift_state = KEYBOARD_SHIFT_CAPS;
-    TEST_ASSERT_TRUE(lowercase != keyboard_region_signature(&controller, 80, 20, 200, 22));
+    TEST_ASSERT_EQ_U32(lowercase, keyboard_region_signature(&controller, 80, 20, 200, 22));
+    controller.page = KEYBOARD_PAGE_NUM;
+    TEST_ASSERT_EQ_U32(lowercase, keyboard_region_signature(&controller, 80, 20, 200, 22));
+    controller.page = KEYBOARD_PAGE_ABC;
+    snprintf(controller.title, sizeof(controller.title), "RENAME PLAYLIST");
+    uint32_t rename_title = keyboard_region_signature(&controller, 80, 20, 200, 22);
+    controller.title[strlen(controller.title) - 1] = 'X';
+    TEST_ASSERT_TRUE(rename_title != keyboard_region_signature(&controller, 80, 20, 200, 22));
     uint32_t divider = keyboard_region_signature(&controller, 80, 101, 200, 5);
     controller.background_strike_direction = -1;
     controller.background_strike_impulse = 1.0f;
