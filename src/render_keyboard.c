@@ -63,6 +63,16 @@ static void draw_midpoint_circle_1px(const struct framebuffer_surface *surface, 
     }
 }
 
+static void draw_keycap_outline(const struct framebuffer_surface *surface, float left, float top,
+                                uint32_t color, float alpha) {
+    float right = left + SWITCH_TAPE_CAP_WIDTH;
+    float bottom = top + SWITCH_TAPE_CAP_HEIGHT;
+    render_draw_line_fast(surface, left, top, right, top, color, alpha);
+    render_draw_line_fast(surface, right, top + 1, right, bottom, color, alpha);
+    render_draw_line_fast(surface, right - 1, bottom, left, bottom, color, alpha);
+    render_draw_line_fast(surface, left, bottom - 1, left, top + 1, color, alpha);
+}
+
 static void draw_switch_tape_background(const struct framebuffer_surface *surface,
                                         const struct keyboard_controller *controller,
                                         const struct appearance_palette *palette) {
@@ -124,9 +134,8 @@ static void draw_switch_tape_background(const struct framebuffer_surface *surfac
             render_draw_filled_rect_alpha(surface, cap_left_x, cap_top_y + depression_px,
                                           SWITCH_TAPE_CAP_WIDTH, SWITCH_TAPE_CAP_HEIGHT,
                                           palette->surface, socket_alpha);
-            render_draw_stroked_rect_alpha(surface, cap_left_x, cap_top_y + depression_px,
-                                           SWITCH_TAPE_CAP_WIDTH, SWITCH_TAPE_CAP_HEIGHT, 1.0f,
-                                           palette->hairline, 0.36f * feather_alpha);
+            draw_keycap_outline(surface, cap_left_x, cap_top_y + depression_px, palette->hairline,
+                                0.36f * feather_alpha);
 
             /* Deterministic 5-bit inner punch pips on resting sockets */
             int32_t logical_column = column_index + base_column_index;
@@ -156,9 +165,8 @@ static void draw_switch_tape_background(const struct framebuffer_surface *surfac
                 render_draw_filled_rect_alpha(surface, cap_left_x, top_y, SWITCH_TAPE_CAP_WIDTH,
                                               SWITCH_TAPE_CAP_HEIGHT, palette->surface,
                                               0.42f * feather_alpha);
-                render_draw_stroked_rect_alpha(surface, cap_left_x, top_y, SWITCH_TAPE_CAP_WIDTH,
-                                               SWITCH_TAPE_CAP_HEIGHT, 1.0f,
-                                               palette->hairline_strong, 0.55f * feather_alpha);
+                draw_keycap_outline(surface, cap_left_x, top_y, palette->hairline_strong,
+                                    0.55f * feather_alpha);
                 /* Clean 3-edge front skirt */
                 float skirt_bottom_y = top_y + SWITCH_TAPE_CAP_HEIGHT + lift_px;
                 float skirt_top_y = top_y + SWITCH_TAPE_CAP_HEIGHT;
@@ -742,34 +750,20 @@ static void draw_cursor_trackpad_overlay(const struct framebuffer_surface *surfa
         }
     }
 
-    /* 3px segmented bezel indicator */
-    size_t total_codepoints = keyboard_utf8_codepoint_count(controller->text);
-    uint32_t filled_segments = 0u;
-    if (total_codepoints > 0u) {
-        filled_segments =
-            (uint32_t)((controller->cursor_codepoint_index * 24u) / total_codepoints);
+    /* Each narrow segment is a chord. Draw its spans directly to avoid scanning the bezel. */
+    const uint32_t segment_count = 24;
+    const uint32_t quarter_turn_segments = segment_count / 4;
+    const float pitch = FULL_CIRCLE_RADIANS / segment_count;
+    for (uint32_t segment = 0; segment < segment_count; segment++) {
+        bool cardinal = segment % quarter_turn_segments == 0;
+        float start_angle = TOP_ANGLE_RADIANS + segment * pitch;
+        float half_width = cardinal ? 1.5f : 0.75f;
+        render_draw_annular_wedge_fast(surface, KEYBOARD_DIAL_CENTER_X, KEYBOARD_DIAL_CENTER_Y,
+                                       169 - half_width, 169 + half_width, start_angle,
+                                       start_angle + pitch * 0.65f,
+                                       cardinal ? palette->telemetry_cyan : palette->hairline,
+                                       cardinal ? 0.92f : 0.35f);
     }
-    struct segmented_ring_params ring_params = {
-        .center_x = KEYBOARD_DIAL_CENTER_X,
-        .center_y = KEYBOARD_DIAL_CENTER_Y,
-        .radius = 169.0f,
-        .start_angle_offset = TOP_ANGLE_RADIANS,
-        .duty_ratio = 0.65f,
-        .segment_count = 24u,
-        .filled_count = filled_segments,
-        .major_stride = 6u,
-        .alternating_colors = false,
-        .filled_width = 3.0f,
-        .leading_width = 3.0f,
-        .unfilled_width = 1.5f,
-        .highlight_color = palette->telemetry_cyan,
-        .primary_color = palette->telemetry_cyan,
-        .secondary_color = palette->ink_secondary,
-        .unfilled_color = palette->hairline,
-        .filled_alpha = 0.92f,
-        .unfilled_alpha = 0.35f,
-    };
-    render_draw_segmented_ring_aa(surface, &ring_params);
 }
 
 static void draw_active_bloom(const struct framebuffer_surface *surface,
