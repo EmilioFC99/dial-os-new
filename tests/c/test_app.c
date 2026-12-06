@@ -2,11 +2,13 @@
 
 #include "app.h"
 #include "constants.h"
+#include "render_home.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum call_event_kind {
@@ -27,6 +29,8 @@ enum call_event_kind {
 struct fake_platform_context {
     uint64_t now_ns;
     uint32_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    uint32_t *surface_pixels;
+    uint32_t surface_stride_pixels;
     uint32_t present_count;
     uint64_t present_duration_ns;
     uint8_t last_brightness;
@@ -69,8 +73,9 @@ static uint64_t fake_monotonic_ns(void *context) {
 static bool fake_acquire_surface(void *context, struct framebuffer_surface *surface_out) {
     struct fake_platform_context *fake = (struct fake_platform_context *)context;
     record_call(fake, CALL_ACQUIRE_SURFACE);
-    surface_out->pixels = fake->pixels;
-    surface_out->stride_pixels = SCREEN_WIDTH;
+    surface_out->pixels = fake->surface_pixels != NULL ? fake->surface_pixels : fake->pixels;
+    surface_out->stride_pixels = fake->surface_pixels != NULL ? fake->surface_stride_pixels
+                                                               : SCREEN_WIDTH;
     return true;
 }
 
@@ -1519,6 +1524,59 @@ static void test_power_wake_resets_perf_window_counters(void) {
     app_destroy(&runtime);
 }
 
+static void test_albums_performance_logs_breakdown_of_longest_frame_interval(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    struct inbound_ipc_message aa24 = make_aa24_message(0u, 2u, 140u);
+    app_handle_ipc_message(&runtime, &aa24);
+    advance_runtime_ticks(&runtime, &fake, 9850u);
+    TEST_ASSERT_EQ_I32(UI_STATE_HOME, runtime.state);
+
+    advance_runtime_ticks(&runtime, &fake, 1100u);
+    runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
+    runtime.library.view_stack[0].kind = LIB_VIEW_ALBUMS;
+    runtime.library.pointer_mode = LIB_PTR_CRATE;
+    fake.now_ns += BOOT_FRAME_PERIOD_NS;
+    app_handle_tick(&runtime, fake.now_ns);
+    runtime.library.view_stack[0].scroll_position = 0.5f;
+
+    fake.present_duration_ns = 2u * NANOSECONDS_PER_MILLISECOND;
+    fake.now_ns += 128u * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+
+    runtime.library.pointer_mode = LIB_PTR_ARC_SCROLL;
+    runtime.library.view_stack[0].scroll_position = 1.25f;
+    fake.present_duration_ns = 25u * NANOSECONDS_PER_MILLISECOND;
+    fake.now_ns += 20u * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+
+    fake.present_duration_ns = 0u;
+    runtime.keyboard.active = true;
+    fake.now_ns = runtime.perf_window_start_ns +
+                  HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+
+    const char *albums = strstr(fake.log_output, "PERF albums ");
+    TEST_ASSERT_TRUE(albums != NULL);
+    TEST_ASSERT_TRUE(strstr(albums, "artwork_disk_ms=0 draw_ms=0 present_ms=2") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "keyboard_frames=1") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, " revision=") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, " albums_prefetch=") != NULL);
+    const char *context = strstr(albums, "PERF albums_context ");
+    TEST_ASSERT_TRUE(context != NULL);
+    TEST_ASSERT_TRUE(strstr(context, "pointer=2 scroll_delta_milli=500") != NULL);
+    TEST_ASSERT_TRUE(strstr(context, "disk_attempts=0 disk_hits=0 overlay_ms=0") != NULL);
+
+    fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_TRUE(strstr(albums + 1, "PERF albums ") == NULL);
+    app_destroy(&runtime);
+}
+
 static void test_boot_frame_overrun_resumes_without_extra_sleep(void) {
     struct fake_platform_context fake;
     struct platform_operations operations;
@@ -1538,6 +1596,201 @@ static void test_boot_frame_overrun_resumes_without_extra_sleep(void) {
     fake.present_duration_ns = 0;
     app_handle_tick(&runtime, fake.now_ns);
     TEST_ASSERT_TRUE(app_compute_poll_timeout_ms(&runtime, fake.now_ns) > 0);
+}
+
+static void test_quick_seek_frame_buffer_matches_direct_render(void) {
+    static struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    enum { DISPLAY_STRIDE_PIXELS = SCREEN_WIDTH + 8u };
+    static uint32_t display_pixels[DISPLAY_STRIDE_PIXELS * SCREEN_HEIGHT];
+    static uint32_t direct_pixels[DISPLAY_STRIDE_PIXELS * SCREEN_HEIGHT];
+    const uint32_t padding = 0xDEADBEEFu;
+    fake.surface_pixels = display_pixels;
+    fake.surface_stride_pixels = DISPLAY_STRIDE_PIXELS;
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    runtime.state = UI_STATE_HOME;
+    runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
+    runtime.library.view_stack[0].kind = LIB_VIEW_ALBUMS;
+    runtime.library.pointer_mode = LIB_PTR_LETTER_SEARCH;
+    runtime.library.seek_anchor_count = 3u;
+    runtime.library.seek_anchor_index = 1;
+    snprintf(runtime.library.seek_anchors[0].primary,
+             sizeof(runtime.library.seek_anchors[0].primary), "A");
+    snprintf(runtime.library.seek_anchors[1].primary,
+             sizeof(runtime.library.seek_anchors[1].primary), "M");
+    snprintf(runtime.library.seek_anchors[2].primary,
+             sizeof(runtime.library.seek_anchors[2].primary), "Z");
+    runtime.library.seek_anchors[1].is_favorite = true;
+
+    const enum appearance_mode modes[] = {APPEARANCE_MODE_DARK, APPEARANCE_MODE_LIGHT};
+    const float fade_levels[] = {0.015f, 0.25f, 0.63f, 1.0f};
+    const struct framebuffer_surface direct_surface = {direct_pixels, DISPLAY_STRIDE_PIXELS};
+    bool matched = true;
+    bool drew_after_allocation_failure = false;
+    runtime.quick_seek_frame_allocation_attempted = true;
+    for (uint32_t mode = 0u; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
+        runtime.appearance_mode = modes[mode];
+        for (uint32_t frame = 0u; frame < sizeof(fade_levels) / sizeof(fade_levels[0]); frame++) {
+            for (uint32_t pixel = 0u; pixel < DISPLAY_STRIDE_PIXELS * SCREEN_HEIGHT; pixel++) {
+                display_pixels[pixel] = padding;
+                direct_pixels[pixel] = padding;
+            }
+            runtime.library.seek_hud_alpha = fade_levels[frame];
+            runtime.library.rim_slice_pulls[frame] = 0.15f;
+            runtime.library.rim_slice_pulls[frame + 1u] = 0.7f;
+            runtime.library.rim_slice_pulls[frame + 2u] = 1.0f;
+            fake.now_ns += BOOT_FRAME_PERIOD_NS;
+            runtime.next_frame_ns = fake.now_ns;
+            runtime.last_home_tick_ns = fake.now_ns;
+            app_handle_tick(&runtime, fake.now_ns);
+            if (mode == 0u && frame == 0u) {
+                drew_after_allocation_failure = runtime.quick_seek_frame_pixels == NULL;
+                runtime.quick_seek_frame_allocation_attempted = false;
+            }
+
+            struct home_render_snapshot snapshot;
+            home_controller_get_snapshot(&runtime.home, runtime.appearance_mode, &snapshot);
+            render_draw_home_with_library_frame(&direct_surface, &snapshot, &runtime.library);
+            matched = matched &&
+                      memcmp(display_pixels, direct_pixels, sizeof(display_pixels)) == 0;
+        }
+    }
+
+    bool buffered = runtime.quick_seek_frame_pixels != NULL;
+    app_destroy(&runtime);
+    TEST_ASSERT_TRUE(drew_after_allocation_failure);
+    TEST_ASSERT_TRUE(buffered);
+    TEST_ASSERT_TRUE(matched);
+    TEST_ASSERT_TRUE(runtime.quick_seek_frame_pixels == NULL);
+}
+
+static bool write_seek_test_cover(struct library_cover_cache *cache, uint64_t album_uid) {
+    char cover_path[400];
+    if (!library_cover_cache_format_shard_path(cache, album_uid, cover_path, sizeof(cover_path))) {
+        return false;
+    }
+    FILE *cover = fopen(cover_path, "wb");
+    if (cover == NULL) {
+        return false;
+    }
+    uint16_t pixels[LIBRARY_COVER_PIXEL_COUNT];
+    for (uint32_t pixel = 0u; pixel < LIBRARY_COVER_PIXEL_COUNT; pixel++) {
+        pixels[pixel] = (uint16_t)(album_uid * (pixel + 1u));
+    }
+    size_t written = fwrite(pixels, sizeof(*pixels), LIBRARY_COVER_PIXEL_COUNT, cover);
+    return fclose(cover) == 0 && written == LIBRARY_COVER_PIXEL_COUNT;
+}
+
+static void render_seek_test_tick(struct app_runtime *runtime, struct fake_platform_context *fake) {
+    fake->now_ns += BOOT_FRAME_PERIOD_NS;
+    runtime->next_frame_ns = fake->now_ns;
+    runtime->last_home_tick_ns = fake->now_ns;
+    app_handle_tick(runtime, fake->now_ns);
+}
+
+static void assert_seek_jump_uses_predicted_covers(bool backwards, bool skip_anchor) {
+    static struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    runtime.state = UI_STATE_HOME;
+    runtime.appearance_mode = backwards ? APPEARANCE_MODE_LIGHT : APPEARANCE_MODE_DARK;
+    runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
+
+    char covers_directory[] = "/tmp/dialos_seek_covers_XXXXXX";
+    TEST_ASSERT_TRUE(mkdtemp(covers_directory) != NULL);
+    char shard_directory[sizeof(covers_directory) + sizeof("/00")];
+    snprintf(shard_directory, sizeof(shard_directory), "%s/00", covers_directory);
+    TEST_ASSERT_EQ_I32(0, mkdir(shard_directory, 0755));
+    library_cover_cache_set_directory(&runtime.library_covers, covers_directory);
+    for (uint64_t album_uid = 1u; album_uid <= 9u; album_uid++) {
+        TEST_ASSERT_TRUE(write_seek_test_cover(&runtime.library_covers, album_uid));
+    }
+
+    struct library_controller *library = &runtime.library;
+    struct library_view_frame *albums = &library->view_stack[0];
+    albums->kind = LIB_VIEW_ALBUMS;
+    albums->item_count = 60u;
+    library->viewport_count = 2u;
+    library->pointer_mode = LIB_PTR_ARC_SCROLL;
+    library->seek_hud_alpha = 1.0f;
+    library->seek_anchor_count = 4u;
+    library->seek_anchor_index = 0;
+    library->seek_anchors[1] = (struct library_seek_anchor){
+        .first_item_index = 14u, .cover_album_uids = {2u, 1u, 3u}};
+    library->seek_anchors[2] = (struct library_seek_anchor){
+        .first_item_index = 30u, .cover_album_uids = {8u, 7u, 9u}};
+    library->seek_anchors[3] = (struct library_seek_anchor){
+        .first_item_index = 46u, .cover_album_uids = {5u, 4u, 6u}};
+    const float advance_arc = LIBRARY_SEEK_THRESHOLD_RADIANS * 0.8f;
+    library->arc_signed_sweep = backwards ? -advance_arc : advance_arc;
+
+    uint64_t sentinel = backwards ? 3u : 6u;
+    const struct timespec prefetch_wait = {.tv_nsec = NANOSECONDS_PER_MILLISECOND};
+    bool predictions_completed = false;
+    for (uint32_t attempt = 0u; attempt < 500u && !predictions_completed; attempt++) {
+        render_seek_test_tick(&runtime, &fake);
+        predictions_completed =
+            library_cover_cache_take_prefetched(&runtime.library_covers, sentinel) != NULL;
+        if (!predictions_completed) {
+            nanosleep(&prefetch_wait, NULL);
+        }
+    }
+
+    uint32_t destination = skip_anchor ? 2u : (backwards ? 3u : 1u);
+    const struct library_seek_anchor *anchor = &library->seek_anchors[destination];
+    library->pointer_mode = LIB_PTR_LETTER_SEARCH;
+    library->seek_anchor_index = (int32_t)destination;
+    albums->target_index = (int32_t)anchor->first_item_index;
+    albums->scroll_position = (float)anchor->first_item_index;
+    /* The viewport worker has not yet published the jump's destination rows. */
+    render_seek_test_tick(&runtime, &fake);
+    library->pointer_mode = LIB_PTR_NONE;
+    render_seek_test_tick(&runtime, &fake);
+    library->viewport_generation++;
+    library->viewport_start = anchor->first_item_index - 1u;
+    library->viewport_count = 3u;
+    for (uint32_t row = 0u; row < library->viewport_count; row++) {
+        uint64_t album_uid = anchor->cover_album_uids[row == 0u ? 1u : (row == 1u ? 0u : 2u)];
+        library->viewport_rows[row] =
+            (struct library_db_row){.id = (int64_t)album_uid, .uid = album_uid,
+                                    .cover_source_kind = LIBRARY_COVER_SIDECAR};
+    }
+    render_seek_test_tick(&runtime, &fake);
+    uint32_t prefetch_hits = runtime.perf_window_albums_prefetch_hits;
+    uint32_t disk_hits = runtime.library_covers.window_disk_hits;
+
+    library_cover_cache_clear(&runtime.library_covers);
+    static uint32_t direct_pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    struct home_render_snapshot snapshot;
+    home_controller_get_snapshot(&runtime.home, runtime.appearance_mode, &snapshot);
+    const struct framebuffer_surface direct_surface = {direct_pixels, SCREEN_WIDTH};
+    render_draw_home_with_library_frame(&direct_surface, &snapshot, library);
+    bool matched = memcmp(fake.pixels, direct_pixels, sizeof(fake.pixels)) == 0;
+    uint32_t direct_disk_hits = runtime.library_covers.window_disk_hits;
+
+    for (uint64_t album_uid = 1u; album_uid <= 9u; album_uid++) {
+        (void)library_cover_cache_unlink_album(&runtime.library_covers, album_uid);
+    }
+    app_destroy(&runtime);
+    rmdir(shard_directory);
+    rmdir(covers_directory);
+
+    TEST_ASSERT_TRUE(predictions_completed);
+    TEST_ASSERT_EQ_U32(skip_anchor ? 0u : 3u, prefetch_hits);
+    TEST_ASSERT_EQ_U32(skip_anchor ? 3u : 0u, disk_hits);
+    TEST_ASSERT_EQ_U32(3u, direct_disk_hits);
+    TEST_ASSERT_TRUE(matched);
+}
+
+static void test_quick_seek_prefetch_survives_viewport_handoff(void) {
+    assert_seek_jump_uses_predicted_covers(false, false);
+    assert_seek_jump_uses_predicted_covers(true, false);
+    assert_seek_jump_uses_predicted_covers(false, true);
 }
 
 void run_app_tests(void) {
@@ -1563,4 +1816,7 @@ void run_app_tests(void) {
     RUN_TEST(test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc);
     RUN_TEST(test_playlist_keyboard_end_to_end);
     RUN_TEST(test_power_wake_resets_perf_window_counters);
+    RUN_TEST(test_albums_performance_logs_breakdown_of_longest_frame_interval);
+    RUN_TEST(test_quick_seek_frame_buffer_matches_direct_render);
+    RUN_TEST(test_quick_seek_prefetch_survives_viewport_handoff);
 }

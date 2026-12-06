@@ -1893,8 +1893,114 @@ static void test_short_arc_render_cost(void) {
     TEST_ASSERT_TRUE(short_arc < full_circle / 2);
 }
 
+static bool write_albums_test_cover(struct library_cover_cache *cache, uint64_t album_uid) {
+    char cover_path[400];
+    if (!library_cover_cache_format_shard_path(cache, album_uid, cover_path, sizeof(cover_path))) {
+        return false;
+    }
+    FILE *cover = fopen(cover_path, "wb");
+    if (cover == NULL) {
+        return false;
+    }
+    uint16_t cover_pixels[LIBRARY_COVER_PIXEL_COUNT];
+    for (uint32_t pixel = 0u; pixel < LIBRARY_COVER_PIXEL_COUNT; pixel++) {
+        cover_pixels[pixel] = (uint16_t)(album_uid * (pixel + 1u));
+    }
+    size_t written = fwrite(cover_pixels, sizeof(*cover_pixels), LIBRARY_COVER_PIXEL_COUNT, cover);
+    return fclose(cover) == 0 && written == LIBRARY_COVER_PIXEL_COUNT;
+}
+
+static const uint16_t *wait_for_albums_test_cover(struct library_cover_cache *cache,
+                                                 const uint64_t *window, uint32_t count,
+                                                 uint64_t album_uid) {
+    const uint32_t maximum_attempts = 500u;
+    const struct timespec wait = {.tv_nsec = NANOSECONDS_PER_MILLISECOND};
+    for (uint32_t attempt = 0u; attempt < maximum_attempts; attempt++) {
+        library_cover_cache_prefetch(cache, window, count);
+        const uint16_t *pixels = library_cover_cache_take_prefetched(cache, album_uid);
+        if (pixels != NULL) {
+            return pixels;
+        }
+        nanosleep(&wait, NULL);
+    }
+    return NULL;
+}
+
+static void assert_albums_prefetch_frame_parity(enum appearance_mode mode) {
+    char covers_directory[] = "/tmp/dialos_albums_parity_XXXXXX";
+    TEST_ASSERT_TRUE(mkdtemp(covers_directory) != NULL);
+    char shard_directory[sizeof(covers_directory) + sizeof("/00")];
+    snprintf(shard_directory, sizeof(shard_directory), "%s/00", covers_directory);
+    TEST_ASSERT_EQ_I32(0, mkdir(shard_directory, 0755));
+
+    struct library_cover_cache cache;
+    library_cover_cache_initialize(&cache, covers_directory);
+    const uint64_t album_uid = 1u;
+    const uint64_t reversed_album_uid = 2u;
+    const uint64_t final_album_uid = 3u;
+    TEST_ASSERT_TRUE(write_albums_test_cover(&cache, album_uid));
+    TEST_ASSERT_TRUE(write_albums_test_cover(&cache, reversed_album_uid));
+    TEST_ASSERT_TRUE(write_albums_test_cover(&cache, final_album_uid));
+
+    struct library_controller controller;
+    library_controller_initialize(&controller, NULL, &cache);
+    controller.view_stack[0] = (struct library_view_frame){.kind = LIB_VIEW_ALBUMS,
+                                                          .item_count = 1u};
+    controller.viewport_count = 1u;
+    controller.viewport_rows[0] = (struct library_db_row){.id = 1, .uid = album_uid,
+                                                           .title = "Album",
+                                                           .cover_source_kind = LIBRARY_COVER_SIDECAR};
+    controller.transition_progress = 1.0f;
+    controller.has_active_track = true;
+    controller.active_album_id = 1;
+    static uint32_t fallback_pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    static uint32_t prefetched_pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    static uint32_t missing_pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    const struct framebuffer_surface fallback_surface = {fallback_pixels, SCREEN_WIDTH};
+    const struct framebuffer_surface prefetched_surface = {prefetched_pixels, SCREEN_WIDTH};
+    const struct framebuffer_surface missing_surface = {missing_pixels, SCREEN_WIDTH};
+
+    render_draw_library_frame(&fallback_surface, &controller, mode, 0.0f);
+    uint32_t fallback_disk_hits = cache.window_disk_hits;
+    library_cover_cache_clear(&cache);
+    library_cover_cache_prefetch(&cache, &reversed_album_uid, 1u);
+    const uint64_t window[] = {album_uid, final_album_uid};
+    bool prefetch_ready =
+        wait_for_albums_test_cover(&cache, window, 2u, final_album_uid) != NULL;
+    bool stale_discarded = library_cover_cache_take_prefetched(&cache, reversed_album_uid) == NULL;
+    render_draw_library_frame(&prefetched_surface, &controller, mode, 0.0f);
+    bool cover_removed = library_cover_cache_unlink_album(&cache, album_uid);
+    uint32_t prefetched_disk_hits = cache.window_disk_hits;
+
+    library_cover_cache_prefetch(&cache, &reversed_album_uid, 1u);
+    library_cover_cache_clear(&cache);
+    render_draw_library_frame(&missing_surface, &controller, mode, 0.0f);
+    bool cleared = library_cover_cache_take_prefetched(&cache, reversed_album_uid) == NULL;
+    (void)library_cover_cache_unlink_album(&cache, reversed_album_uid);
+    (void)library_cover_cache_unlink_album(&cache, final_album_uid);
+    library_controller_destroy(&controller);
+    library_cover_cache_destroy(&cache);
+    rmdir(shard_directory);
+    rmdir(covers_directory);
+
+    TEST_ASSERT_EQ_U32(1u, fallback_disk_hits);
+    TEST_ASSERT_TRUE(prefetch_ready);
+    TEST_ASSERT_TRUE(stale_discarded);
+    TEST_ASSERT_TRUE(cover_removed);
+    TEST_ASSERT_EQ_U32(0u, prefetched_disk_hits);
+    TEST_ASSERT_TRUE(memcmp(fallback_pixels, prefetched_pixels, sizeof(fallback_pixels)) == 0);
+    TEST_ASSERT_TRUE(memcmp(fallback_pixels, missing_pixels, sizeof(fallback_pixels)) != 0);
+    TEST_ASSERT_TRUE(cleared);
+}
+
+static void test_albums_prefetch_keeps_fallback_frames_byte_identical(void) {
+    assert_albums_prefetch_frame_parity(APPEARANCE_MODE_DARK);
+    assert_albums_prefetch_frame_parity(APPEARANCE_MODE_LIGHT);
+}
+
 void run_render_tests(void) {
     printf("Suite: render\n");
+    RUN_TEST(test_albums_prefetch_keeps_fallback_frames_byte_identical);
     RUN_TEST(test_short_arc_render_cost);
     RUN_TEST(test_coordinate_mapping_and_circles);
     RUN_TEST(test_theme_palettes_and_font_atlas);

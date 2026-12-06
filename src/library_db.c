@@ -2107,10 +2107,11 @@ uint32_t library_db_build_seek_anchors(struct library_db *database,
     static const char *const MONTH_NAMES[MONTHS_PER_YEAR] = {
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 
-    bool supports_date_mode = (collection->kind == LIBRARY_DB_COLLECTION_ALBUMS ||
+    bool is_album_collection = collection->kind == LIBRARY_DB_COLLECTION_ALBUMS ||
                                collection->kind == LIBRARY_DB_COLLECTION_ALBUMS_FAVORITES ||
-                               collection->kind == LIBRARY_DB_COLLECTION_ALBUMS_ARTIST ||
-                               collection->kind == LIBRARY_DB_COLLECTION_ARTISTS);
+                               collection->kind == LIBRARY_DB_COLLECTION_ALBUMS_ARTIST;
+    bool supports_date_mode =
+        is_album_collection || collection->kind == LIBRARY_DB_COLLECTION_ARTISTS;
     bool is_date_sort =
         supports_date_mode && (sort_mode == LIBRARY_SORT_RECENT || sort_mode == LIBRARY_SORT_OLDEST);
     bool is_liked_sort = supports_date_mode && (sort_mode == LIBRARY_SORT_LIKED_FIRST);
@@ -2131,10 +2132,10 @@ uint32_t library_db_build_seek_anchors(struct library_db *database,
             if (added_at <= 0) {
                 continue;
             }
-            time_t raw_time = (time_t)added_at;
-            struct tm utc_tm;
-            if (gmtime_r(&raw_time, &utc_tm) != NULL) {
-                int32_t month_key = (utc_tm.tm_year + 1900) * 16 + utc_tm.tm_mon;
+            time_t added_at_time = (time_t)added_at;
+            struct tm utc_calendar;
+            if (gmtime_r(&added_at_time, &utc_calendar) != NULL) {
+                int32_t month_key = (utc_calendar.tm_year + 1900) * 16 + utc_calendar.tm_mon;
                 if (!has_month_key(distinct_months, month_count, month_key)) {
                     if (month_count < 32u) {
                         distinct_months[month_count++] = month_key;
@@ -2152,7 +2153,23 @@ uint32_t library_db_build_seek_anchors(struct library_db *database,
 
     uint32_t anchor_count = 0u;
     uint32_t item_index = 0u;
-    while (anchor_count < max_anchors && sqlite3_step(statement) == SQLITE_ROW) {
+    uint64_t previous_cover_album_uid = 0u;
+    while ((anchor_count < max_anchors || is_album_collection) &&
+           sqlite3_step(statement) == SQLITE_ROW) {
+        uint64_t cover_album_uid = 0u;
+        if (is_album_collection && sqlite3_column_int(statement, 10) != LIBRARY_COVER_NONE) {
+            cover_album_uid = (uint64_t)sqlite3_column_int64(statement, 1);
+        }
+        if (is_album_collection && anchor_count > 0u) {
+            struct library_seek_anchor *previous_anchor = &anchors_out[anchor_count - 1u];
+            if (item_index - previous_anchor->first_item_index == 1u) {
+                previous_anchor->cover_album_uids[LIBRARY_SEEK_COVER_NEXT] = cover_album_uid;
+            }
+        }
+        /* A capped album scan needs just one more row for the last anchor's neighbor. */
+        if (anchor_count == max_anchors) {
+            break;
+        }
         int64_t added_at = sqlite3_column_int64(statement, 3);
         bool is_favorite = (sqlite3_column_int(statement, 12) != 0);
         const char *title = (const char *)sqlite3_column_text(statement, 13);
@@ -2160,6 +2177,9 @@ uint32_t library_db_build_seek_anchors(struct library_db *database,
         struct library_seek_anchor candidate;
         memset(&candidate, 0, sizeof(candidate));
         candidate.first_item_index = item_index;
+        candidate.cover_album_uids[LIBRARY_SEEK_COVER_CENTER] = cover_album_uid;
+        candidate.cover_album_uids[LIBRARY_SEEK_COVER_PREVIOUS] = previous_cover_album_uid;
+        previous_cover_album_uid = cover_album_uid;
 
         if (is_date_sort) {
             candidate.is_date_mode = true;
@@ -2170,12 +2190,12 @@ uint32_t library_db_build_seek_anchors(struct library_db *database,
                 copy_text_bounded(candidate.short_label, sizeof(candidate.short_label),
                                   "\xE2\x80\x94");
             } else {
-                time_t raw_time = (time_t)added_at;
-                struct tm utc_tm;
-                (void)gmtime_r(&raw_time, &utc_tm);
-                int year_full = utc_tm.tm_year + 1900;
+                time_t added_at_time = (time_t)added_at;
+                struct tm utc_calendar;
+                (void)gmtime_r(&added_at_time, &utc_calendar);
+                int year_full = utc_calendar.tm_year + 1900;
                 int short_year = year_full % TWO_DIGIT_YEAR_MODULUS;
-                const char *month_name = MONTH_NAMES[utc_tm.tm_mon % (int)MONTHS_PER_YEAR];
+                const char *month_name = MONTH_NAMES[utc_calendar.tm_mon % (int)MONTHS_PER_YEAR];
                 if (granularity == 0u) {
                     snprintf(candidate.key, sizeof(candidate.key), "y:%d", year_full);
                     snprintf(candidate.primary, sizeof(candidate.primary), "%d", year_full);
@@ -2183,19 +2203,19 @@ uint32_t library_db_build_seek_anchors(struct library_db *database,
                                       candidate.primary);
                 } else if (granularity == 1u) {
                     snprintf(candidate.key, sizeof(candidate.key), "m:%d-%d", year_full,
-                             utc_tm.tm_mon);
+                             utc_calendar.tm_mon);
                     copy_text_bounded(candidate.primary, sizeof(candidate.primary), month_name);
                     snprintf(candidate.sub_label, sizeof(candidate.sub_label), "%d", year_full);
                     snprintf(candidate.short_label, sizeof(candidate.short_label),
                              "%s \xE2\x80\x99%02d", month_name, short_year);
                 } else {
                     snprintf(candidate.key, sizeof(candidate.key), "d:%d-%d-%d", year_full,
-                             utc_tm.tm_mon, utc_tm.tm_mday);
-                    snprintf(candidate.primary, sizeof(candidate.primary), "%d", utc_tm.tm_mday);
+                             utc_calendar.tm_mon, utc_calendar.tm_mday);
+                    snprintf(candidate.primary, sizeof(candidate.primary), "%d", utc_calendar.tm_mday);
                     snprintf(candidate.sub_label, sizeof(candidate.sub_label), "%s \xE2\x80\x99%02d",
                              month_name, short_year);
                     snprintf(candidate.short_label, sizeof(candidate.short_label), "%s %d",
-                             month_name, utc_tm.tm_mday);
+                             month_name, utc_calendar.tm_mday);
                 }
             }
         } else {

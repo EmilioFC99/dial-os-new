@@ -47,6 +47,32 @@ enum app_keyboard_purpose {
     APP_KBD_CREATE_PLAYLIST_AND_ADD_TRACK = 3
 };
 
+struct albums_frame_timing {
+    uint64_t presented_nanoseconds;
+    uint64_t interval_nanoseconds;
+    uint64_t before_draw_nanoseconds;
+    uint64_t artwork_disk_nanoseconds;
+    uint64_t draw_nanoseconds;
+    uint64_t present_nanoseconds;
+    uint64_t cover_request_nanoseconds;
+    uint64_t crate_nanoseconds;
+    uint64_t overlay_nanoseconds;
+    uint64_t seek_copy_nanoseconds;
+    uint32_t prefetch_hits;
+    uint32_t disk_attempts;
+    uint32_t disk_hits;
+    enum library_pointer_mode pointer_mode;
+    enum library_bloom_direction bloom_direction;
+    int64_t scroll_delta_milli;
+    bool tracks_scroll_delta;
+    bool sort_overlay;
+    bool seek_overlay;
+    bool seek_buffered;
+    bool quick_actions_overlay;
+    bool arc_overlay;
+    bool transitioning;
+};
+
 struct app_runtime {
     const struct platform_operations *platform;
     enum ui_screen_state state;
@@ -111,6 +137,20 @@ struct app_runtime {
     uint32_t perf_window_max_tick_ms;
     uint32_t perf_window_max_cover_ms;
     uint32_t perf_window_slow_frames;
+    uint64_t last_home_presentation_nanoseconds;
+    struct albums_frame_timing longest_albums_frame;
+    uint32_t perf_window_albums_prefetch_hits;
+    uint32_t perf_window_albums_disk_hits;
+    uint64_t last_albums_view_generation;
+    float last_albums_scroll_position;
+    bool has_last_albums_scroll_position;
+    uint32_t *quick_seek_frame_pixels;
+    bool quick_seek_frame_allocation_attempted;
+    float albums_prefetch_scroll_position;
+    bool albums_prefetch_backwards;
+    int32_t seek_cover_prediction_anchor;
+    bool seek_cover_prediction_active;
+    bool seek_cover_prediction_backwards;
     uint64_t last_slow_frame_log_ns;
     enum boot_phase last_logged_boot_phase;
     enum active_screen_id last_logged_home_screen;

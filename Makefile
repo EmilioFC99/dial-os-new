@@ -1,6 +1,9 @@
 .PHONY: mq-ui test-tools test-c test clean
 
 BUILD_DIRECTORY := build
+BUILD_REVISION := $(or $(shell git rev-parse --short=12 HEAD 2>/dev/null),unknown)
+ALBUMS_PREFETCH ?= 0
+BUILD_FLAGS := -DDIALOS_BUILD_REVISION='"$(BUILD_REVISION)"' -DDIALOS_ALBUMS_PREFETCH=$(ALBUMS_PREFETCH)
 PORTABLE_SOURCES := src/protocol.c src/theme.c src/font_atlas.c src/boot_sequence.c src/home_screen.c src/logger.c src/library_db.c src/library_scanner.c src/jpeg_fast_thumb.c src/library_cover_cache.c src/library_controller.c src/playback_engine.c src/now_playing_media.c src/now_playing_controller.c src/keyboard_controller.c src/render_primitives.c src/render_library.c src/render_home.c src/render_now_playing.c src/render_keyboard.c src/render.c src/app.c
 TEST_SOURCES := tests/c/test_runner.c tests/c/test_protocol.c tests/c/test_boot_sequence.c tests/c/test_home_screen.c tests/c/test_logger.c tests/c/test_library_db.c tests/c/test_library_scanner_db.c tests/c/test_library_cover_cache.c tests/c/test_library_controller.c tests/c/test_playback_engine.c tests/c/test_now_playing_media.c tests/c/test_now_playing_controller.c tests/c/test_keyboard_controller.c tests/c/test_render.c tests/c/test_app.c
 LINUX_SOURCES := $(PORTABLE_SOURCES) src/platform_linux.c src/main.c
@@ -26,7 +29,7 @@ mq-ui: $(SQLITE_MIPS_OBJECT)
 	mkdir -p $(BUILD_DIRECTORY)
 	zig cc $(MIPS_TARGET_FLAGS) \
 		-static -pthread -ffp-contract=off -std=c11 -D_GNU_SOURCE -Isrc -Isrc/third_party -Wall -Wextra -Werror -O2 -s \
-		$(LINUX_SOURCES) $(SQLITE_MIPS_OBJECT) -lm -o $(BUILD_DIRECTORY)/mq_ui
+		$(BUILD_FLAGS) $(LINUX_SOURCES) $(SQLITE_MIPS_OBJECT) -lm -o $(BUILD_DIRECTORY)/mq_ui
 	python3 -m tools.dial_os_mac.elf $(BUILD_DIRECTORY)/mq_ui
 
 test-tools:
@@ -36,7 +39,7 @@ test-c: $(SQLITE_HOST_OBJECT)
 	mkdir -p $(BUILD_DIRECTORY)
 	zig cc -std=c11 -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -Isrc -Isrc/third_party -Itests/c \
 		-Wall -Wextra -Werror -pthread -fsanitize=address,undefined \
-		$(PORTABLE_SOURCES) $(TEST_SOURCES) $(SQLITE_HOST_OBJECT) -lm -o $(BUILD_DIRECTORY)/test_phase1
+		$(BUILD_FLAGS) $(PORTABLE_SOURCES) $(TEST_SOURCES) $(SQLITE_HOST_OBJECT) -lm -o $(BUILD_DIRECTORY)/test_phase1
 	./$(BUILD_DIRECTORY)/test_phase1
 
 test: test-tools test-c

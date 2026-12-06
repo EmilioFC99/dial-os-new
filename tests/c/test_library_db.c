@@ -340,6 +340,9 @@ static void test_seek_anchors_alphabetical_liked_and_date(void) {
     struct library_db database;
     TEST_ASSERT_TRUE(library_db_open(&database, work_directory));
     seed_small_library(&database);
+    TEST_ASSERT_EQ_I32(SQLITE_OK, sqlite3_exec(database.handle,
+        "UPDATE albums SET cover_source_kind = 1 WHERE title <> 'Beta Album';",
+        NULL, NULL, NULL));
 
     struct library_db_collection tracks = {LIBRARY_DB_COLLECTION_TRACKS_ALL, 0};
     struct library_seek_anchor anchors[64];
@@ -352,6 +355,7 @@ static void test_seek_anchors_alphabetical_liked_and_date(void) {
     TEST_ASSERT_EQ_U32(1u, anchors[1].first_item_index);
     TEST_ASSERT_EQ_STR("C", anchors[3].primary);
     TEST_ASSERT_EQ_U32(3u, anchors[3].first_item_index);
+    TEST_ASSERT_EQ_U64(0u, anchors[0].cover_album_uids[0]);
 
     struct library_db_collection albums = {LIBRARY_DB_COLLECTION_ALBUMS, 0};
     count = library_db_build_seek_anchors(&database, &albums, LIBRARY_SORT_REVERSE_ALPHABETICAL,
@@ -362,6 +366,20 @@ static void test_seek_anchors_alphabetical_liked_and_date(void) {
 
     struct library_db_row rows[8];
     library_db_fetch_window(&database, &albums, LIBRARY_SORT_ALPHABETICAL, 0u, 8u, rows);
+    TEST_ASSERT_EQ_U64(rows[2].uid, anchors[0].cover_album_uids[0]);
+    TEST_ASSERT_EQ_U64(0u, anchors[0].cover_album_uids[1]);
+    TEST_ASSERT_EQ_U64(0u, anchors[0].cover_album_uids[2]);
+    TEST_ASSERT_EQ_U64(0u, anchors[1].cover_album_uids[0]);
+    TEST_ASSERT_EQ_U64(rows[2].uid, anchors[1].cover_album_uids[1]);
+    TEST_ASSERT_EQ_U64(rows[0].uid, anchors[1].cover_album_uids[2]);
+    TEST_ASSERT_EQ_U64(rows[0].uid, anchors[2].cover_album_uids[0]);
+    TEST_ASSERT_EQ_U64(0u, anchors[2].cover_album_uids[2]);
+
+    count = library_db_build_seek_anchors(&database, &albums, LIBRARY_SORT_REVERSE_ALPHABETICAL,
+                                          anchors, 2u);
+    TEST_ASSERT_EQ_U32(2u, count);
+    TEST_ASSERT_EQ_U64(rows[0].uid, anchors[1].cover_album_uids[2]);
+
     bool state = false;
     library_db_toggle_favorite(&database, LIBRARY_DB_FAVORITE_ALBUM, rows[2].id, &state);
     count = library_db_build_seek_anchors(&database, &albums, LIBRARY_SORT_LIKED_FIRST, anchors,

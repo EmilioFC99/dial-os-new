@@ -1,5 +1,6 @@
 #include "test_runner.h"
 
+#include "constants.h"
 #include "jpeg_fast_thumb.h"
 #include "library_cover_cache.h"
 #include "library_db.h"
@@ -355,9 +356,76 @@ static void test_sharded_db_cover_precache_and_self_heal(void) {
     (void)system(rm_cmd);
 }
 
+static uint64_t fake_artwork_clock(void *context) {
+    uint64_t *clock = context;
+    *clock += NANOSECONDS_PER_MILLISECOND;
+    return *clock;
+}
+
+static void test_cover_lookup_times_disk_attempts_only(void) {
+    char covers_directory[] = "/tmp/dialos_cover_timing_XXXXXX";
+    TEST_ASSERT_TRUE(mkdtemp(covers_directory) != NULL);
+    struct library_cover_cache cache;
+    library_cover_cache_initialize(&cache, covers_directory);
+
+    const uint64_t album_id = 1u;
+    char shard_directory[sizeof(covers_directory) + sizeof("/00")];
+    snprintf(shard_directory, sizeof(shard_directory), "%s/00", covers_directory);
+    TEST_ASSERT_EQ_I32(0, mkdir(shard_directory, 0755));
+    char cover_path[400];
+    TEST_ASSERT_TRUE(library_cover_cache_format_shard_path(&cache, album_id, cover_path,
+                                                           sizeof(cover_path)));
+
+    uint64_t clock = 0u;
+    struct library_cover_disk_timing timing = {.monotonic_ns = fake_artwork_clock,
+                                               .context = &clock};
+    cache.disk_timing = &timing;
+
+    bool invalid_missed = library_cover_cache_lookup_or_load_disk(&cache, 0u) == NULL;
+    uint64_t invalid_elapsed = timing.elapsed_nanoseconds;
+    uint32_t invalid_attempts = timing.disk_attempts;
+    bool disk_missed = library_cover_cache_lookup_or_load_disk(&cache, album_id) == NULL;
+    uint64_t miss_elapsed = timing.elapsed_nanoseconds;
+    uint32_t miss_attempts = timing.disk_attempts;
+    uint32_t miss_hits = timing.disk_hits;
+
+    uint16_t cover_pixels[LIBRARY_COVER_PIXEL_COUNT] = {0};
+    FILE *cover = fopen(cover_path, "wb");
+    TEST_ASSERT_TRUE(cover != NULL);
+    size_t pixels_written = fwrite(cover_pixels, sizeof(*cover_pixels),
+                                   LIBRARY_COVER_PIXEL_COUNT, cover);
+    fclose(cover);
+
+    bool disk_hit = library_cover_cache_lookup_or_load_disk(&cache, album_id) != NULL;
+    uint64_t disk_hit_elapsed = timing.elapsed_nanoseconds;
+    bool ram_hit = library_cover_cache_lookup_or_load_disk(&cache, album_id) != NULL;
+    uint64_t ram_hit_elapsed = timing.elapsed_nanoseconds;
+
+    library_cover_cache_destroy(&cache);
+    unlink(cover_path);
+    rmdir(shard_directory);
+    rmdir(covers_directory);
+
+    TEST_ASSERT_TRUE(invalid_missed);
+    TEST_ASSERT_EQ_U64(0, invalid_elapsed);
+    TEST_ASSERT_EQ_U32(0u, invalid_attempts);
+    TEST_ASSERT_TRUE(disk_missed);
+    TEST_ASSERT_EQ_U64(NANOSECONDS_PER_MILLISECOND, miss_elapsed);
+    TEST_ASSERT_EQ_U32(1u, miss_attempts);
+    TEST_ASSERT_EQ_U32(0u, miss_hits);
+    TEST_ASSERT_EQ_U32(LIBRARY_COVER_PIXEL_COUNT, pixels_written);
+    TEST_ASSERT_TRUE(disk_hit);
+    TEST_ASSERT_EQ_U64(2u * NANOSECONDS_PER_MILLISECOND, disk_hit_elapsed);
+    TEST_ASSERT_TRUE(ram_hit);
+    TEST_ASSERT_EQ_U64(disk_hit_elapsed, ram_hit_elapsed);
+    TEST_ASSERT_EQ_U32(2u, timing.disk_attempts);
+    TEST_ASSERT_EQ_U32(1u, timing.disk_hits);
+}
+
 void run_library_cover_cache_tests(void) {
     printf("Suite: library_cover_cache\n");
     RUN_TEST(test_cover_decode_disk_cache_and_lru);
+    RUN_TEST(test_cover_lookup_times_disk_attempts_only);
     RUN_TEST(test_jpeg_fast_thumb_large_baseline_decode);
     RUN_TEST(test_sharded_db_cover_precache_and_self_heal);
 }
