@@ -57,6 +57,7 @@ struct albums_frame_timing {
     uint64_t cover_request_nanoseconds;
     uint64_t crate_nanoseconds;
     uint64_t overlay_nanoseconds;
+    uint64_t seek_copy_nanoseconds;
     uint32_t prefetch_hits;
     uint32_t disk_attempts;
     uint32_t disk_hits;
@@ -66,6 +67,7 @@ struct albums_frame_timing {
     bool tracks_scroll_delta;
     bool sort_overlay;
     bool seek_overlay;
+    bool seek_buffered;
     bool quick_actions_overlay;
     bool arc_overlay;
     bool transitioning;
@@ -142,6 +144,8 @@ struct app_runtime {
     uint64_t last_albums_view_generation;
     float last_albums_scroll_position;
     bool has_last_albums_scroll_position;
+    uint32_t *quick_seek_frame_pixels;
+    bool quick_seek_frame_allocation_attempted;
     float albums_prefetch_scroll_position;
     bool albums_prefetch_backwards;
     uint64_t last_slow_frame_log_ns;

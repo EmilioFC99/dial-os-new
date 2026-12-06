@@ -414,6 +414,32 @@ static void prefetch_albums_covers(struct app_runtime *runtime,
     library_cover_cache_prefetch(&runtime->library_covers, album_uids, album_count);
 }
 
+static struct framebuffer_surface quick_seek_draw_surface(
+    struct app_runtime *runtime, const struct framebuffer_surface *display_surface) {
+    if (!runtime->quick_seek_frame_allocation_attempted) {
+        runtime->quick_seek_frame_allocation_attempted = true;
+        runtime->quick_seek_frame_pixels =
+            malloc(SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(*runtime->quick_seek_frame_pixels));
+    }
+    if (runtime->quick_seek_frame_pixels == NULL) {
+        return *display_surface;
+    }
+    return (struct framebuffer_surface){runtime->quick_seek_frame_pixels, SCREEN_WIDTH};
+}
+
+static void copy_quick_seek_frame(const struct framebuffer_surface *display_surface,
+                                  const uint32_t *frame_pixels) {
+    const size_t row_bytes = SCREEN_WIDTH * sizeof(*frame_pixels);
+    if (display_surface->stride_pixels == SCREEN_WIDTH) {
+        memcpy(display_surface->pixels, frame_pixels, row_bytes * SCREEN_HEIGHT);
+        return;
+    }
+    for (uint32_t row = 0u; row < SCREEN_HEIGHT; row++) {
+        memcpy(display_surface->pixels + (size_t)row * display_surface->stride_pixels,
+               frame_pixels + (size_t)row * SCREEN_WIDTH, row_bytes);
+    }
+}
+
 static void render_home_screen(struct app_runtime *runtime) {
     const struct platform_operations *platform = runtime->platform;
     uint64_t frame_start_nanoseconds = platform->monotonic_ns(platform->context);
@@ -424,6 +450,8 @@ static void render_home_screen(struct app_runtime *runtime) {
 
     const struct library_view_frame *albums = NULL;
     uint64_t draw_start_nanoseconds = 0u;
+    uint64_t seek_copy_nanoseconds = 0u;
+    bool seek_buffered = false;
     struct library_cover_disk_timing artwork_timing = {
         .monotonic_ns = platform->monotonic_ns,
         .context = platform->context,
@@ -446,9 +474,22 @@ static void render_home_screen(struct app_runtime *runtime) {
             draw_start_nanoseconds = platform->monotonic_ns(platform->context);
             runtime->library_covers.disk_timing = &artwork_timing;
         }
+        struct framebuffer_surface draw_surface = surface;
+        if (albums != NULL && runtime->library.seek_hud_alpha > 0.01f) {
+            /* The full-screen dim reads every pixel. Compose in RAM so the mapped
+             * framebuffer receives sequential writes without alpha readback. */
+            draw_surface = quick_seek_draw_surface(runtime, &surface);
+            seek_buffered = draw_surface.pixels != surface.pixels;
+        }
         struct home_render_snapshot snapshot;
         home_controller_get_snapshot(&runtime->home, runtime->appearance_mode, &snapshot);
-        render_draw_home_with_library_frame(&surface, &snapshot, &runtime->library);
+        render_draw_home_with_library_frame(&draw_surface, &snapshot, &runtime->library);
+        if (seek_buffered) {
+            uint64_t copy_start_nanoseconds = platform->monotonic_ns(platform->context);
+            copy_quick_seek_frame(&surface, draw_surface.pixels);
+            seek_copy_nanoseconds =
+                platform->monotonic_ns(platform->context) - copy_start_nanoseconds;
+        }
         if (albums != NULL) {
             runtime->library_covers.disk_timing = NULL;
             runtime->perf_window_albums_prefetch_hits += artwork_timing.prefetch_hits;
@@ -486,6 +527,7 @@ static void render_home_screen(struct app_runtime *runtime) {
                 .crate_nanoseconds = artwork_timing.crate_nanoseconds,
                 .prefetch_hits = artwork_timing.prefetch_hits,
                 .overlay_nanoseconds = artwork_timing.overlay_nanoseconds,
+                .seek_copy_nanoseconds = seek_copy_nanoseconds,
                 .disk_attempts = artwork_timing.disk_attempts,
                 .disk_hits = artwork_timing.disk_hits,
                 .pointer_mode = library->pointer_mode,
@@ -496,6 +538,7 @@ static void render_home_screen(struct app_runtime *runtime) {
                 .tracks_scroll_delta = tracks_scroll_delta,
                 .sort_overlay = library->sort_wheel_progress > 0.01f,
                 .seek_overlay = library->seek_hud_alpha > 0.01f,
+                .seek_buffered = seek_buffered,
                 .quick_actions_overlay = library->quick_actions_progress > 0.01f,
                 .arc_overlay = library->arc_feedback_alpha > 0.01f &&
                                library->seek_hud_alpha <= 0.01f,
@@ -563,6 +606,14 @@ static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_na
                     (unsigned)timing->quick_actions_overlay, (unsigned)timing->arc_overlay,
                     (unsigned)runtime->perf_window_albums_disk_hits,
                     (unsigned)runtime->library_covers.window_queued_disk_hits);
+    if (timing->seek_overlay) {
+        logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_nanoseconds), "PERF",
+                        "albums_seek frame_at_ms=%llu buffered=%u copy_ms=%llu",
+                        (unsigned long long)runtime_uptime_ms(runtime, timing->presented_nanoseconds),
+                        (unsigned)timing->seek_buffered,
+                        (unsigned long long)(timing->seek_copy_nanoseconds /
+                                             NANOSECONDS_PER_MILLISECOND));
+    }
 }
 
 static void reset_perf_window(struct app_runtime *runtime, uint64_t now_nanoseconds) {
@@ -1241,6 +1292,8 @@ void app_destroy(struct app_runtime *runtime) {
     library_controller_destroy(&runtime->library);
     library_cover_cache_destroy(&runtime->library_covers);
     library_db_scanner_destroy(&runtime->library_scanner);
+    free(runtime->quick_seek_frame_pixels);
+    runtime->quick_seek_frame_pixels = NULL;
     if (runtime->library_db_open_ok) {
         library_db_close(&runtime->library_db);
         runtime->library_db_open_ok = false;

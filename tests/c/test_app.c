@@ -2,6 +2,7 @@
 
 #include "app.h"
 #include "constants.h"
+#include "render_home.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,8 @@ enum call_event_kind {
 struct fake_platform_context {
     uint64_t now_ns;
     uint32_t pixels[SCREEN_WIDTH * SCREEN_HEIGHT];
+    uint32_t *surface_pixels;
+    uint32_t surface_stride_pixels;
     uint32_t present_count;
     uint64_t present_duration_ns;
     uint8_t last_brightness;
@@ -69,8 +72,9 @@ static uint64_t fake_monotonic_ns(void *context) {
 static bool fake_acquire_surface(void *context, struct framebuffer_surface *surface_out) {
     struct fake_platform_context *fake = (struct fake_platform_context *)context;
     record_call(fake, CALL_ACQUIRE_SURFACE);
-    surface_out->pixels = fake->pixels;
-    surface_out->stride_pixels = SCREEN_WIDTH;
+    surface_out->pixels = fake->surface_pixels != NULL ? fake->surface_pixels : fake->pixels;
+    surface_out->stride_pixels = fake->surface_pixels != NULL ? fake->surface_stride_pixels
+                                                               : SCREEN_WIDTH;
     return true;
 }
 
@@ -1593,6 +1597,75 @@ static void test_boot_frame_overrun_resumes_without_extra_sleep(void) {
     TEST_ASSERT_TRUE(app_compute_poll_timeout_ms(&runtime, fake.now_ns) > 0);
 }
 
+static void test_quick_seek_frame_buffer_matches_direct_render(void) {
+    static struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    enum { DISPLAY_STRIDE_PIXELS = SCREEN_WIDTH + 8u };
+    static uint32_t display_pixels[DISPLAY_STRIDE_PIXELS * SCREEN_HEIGHT];
+    static uint32_t direct_pixels[DISPLAY_STRIDE_PIXELS * SCREEN_HEIGHT];
+    const uint32_t padding = 0xDEADBEEFu;
+    fake.surface_pixels = display_pixels;
+    fake.surface_stride_pixels = DISPLAY_STRIDE_PIXELS;
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    runtime.state = UI_STATE_HOME;
+    runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
+    runtime.library.view_stack[0].kind = LIB_VIEW_ALBUMS;
+    runtime.library.pointer_mode = LIB_PTR_LETTER_SEARCH;
+    runtime.library.seek_anchor_count = 3u;
+    runtime.library.seek_anchor_index = 1;
+    snprintf(runtime.library.seek_anchors[0].primary,
+             sizeof(runtime.library.seek_anchors[0].primary), "A");
+    snprintf(runtime.library.seek_anchors[1].primary,
+             sizeof(runtime.library.seek_anchors[1].primary), "M");
+    snprintf(runtime.library.seek_anchors[2].primary,
+             sizeof(runtime.library.seek_anchors[2].primary), "Z");
+    runtime.library.seek_anchors[1].is_favorite = true;
+
+    const enum appearance_mode modes[] = {APPEARANCE_MODE_DARK, APPEARANCE_MODE_LIGHT};
+    const float fade_levels[] = {0.015f, 0.25f, 0.63f, 1.0f};
+    const struct framebuffer_surface direct_surface = {direct_pixels, DISPLAY_STRIDE_PIXELS};
+    bool matched = true;
+    bool drew_after_allocation_failure = false;
+    runtime.quick_seek_frame_allocation_attempted = true;
+    for (uint32_t mode = 0u; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
+        runtime.appearance_mode = modes[mode];
+        for (uint32_t frame = 0u; frame < sizeof(fade_levels) / sizeof(fade_levels[0]); frame++) {
+            for (uint32_t pixel = 0u; pixel < DISPLAY_STRIDE_PIXELS * SCREEN_HEIGHT; pixel++) {
+                display_pixels[pixel] = padding;
+                direct_pixels[pixel] = padding;
+            }
+            runtime.library.seek_hud_alpha = fade_levels[frame];
+            runtime.library.rim_slice_pulls[frame] = 0.15f;
+            runtime.library.rim_slice_pulls[frame + 1u] = 0.7f;
+            runtime.library.rim_slice_pulls[frame + 2u] = 1.0f;
+            fake.now_ns += BOOT_FRAME_PERIOD_NS;
+            runtime.next_frame_ns = fake.now_ns;
+            runtime.last_home_tick_ns = fake.now_ns;
+            app_handle_tick(&runtime, fake.now_ns);
+            if (mode == 0u && frame == 0u) {
+                drew_after_allocation_failure = runtime.quick_seek_frame_pixels == NULL;
+                runtime.quick_seek_frame_allocation_attempted = false;
+            }
+
+            struct home_render_snapshot snapshot;
+            home_controller_get_snapshot(&runtime.home, runtime.appearance_mode, &snapshot);
+            render_draw_home_with_library_frame(&direct_surface, &snapshot, &runtime.library);
+            matched = matched &&
+                      memcmp(display_pixels, direct_pixels, sizeof(display_pixels)) == 0;
+        }
+    }
+
+    bool buffered = runtime.quick_seek_frame_pixels != NULL;
+    app_destroy(&runtime);
+    TEST_ASSERT_TRUE(drew_after_allocation_failure);
+    TEST_ASSERT_TRUE(buffered);
+    TEST_ASSERT_TRUE(matched);
+    TEST_ASSERT_TRUE(runtime.quick_seek_frame_pixels == NULL);
+}
+
 void run_app_tests(void) {
     RUN_TEST(test_boot_frame_overrun_resumes_without_extra_sleep);
     printf("Suite: app\n");
@@ -1617,4 +1690,5 @@ void run_app_tests(void) {
     RUN_TEST(test_playlist_keyboard_end_to_end);
     RUN_TEST(test_power_wake_resets_perf_window_counters);
     RUN_TEST(test_albums_performance_logs_breakdown_of_longest_frame_interval);
+    RUN_TEST(test_quick_seek_frame_buffer_matches_direct_render);
 }
