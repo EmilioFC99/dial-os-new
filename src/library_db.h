@@ -11,6 +11,13 @@
 
 #define LIBRARY_COVER_MOTIF_COUNT 6u
 
+enum library_seek_cover_slot {
+    LIBRARY_SEEK_COVER_CENTER = 0,
+    LIBRARY_SEEK_COVER_PREVIOUS,
+    LIBRARY_SEEK_COVER_NEXT,
+    LIBRARY_SEEK_COVER_COUNT
+};
+
 enum library_sort_mode {
     LIBRARY_SORT_ALPHABETICAL = 0,
     LIBRARY_SORT_REVERSE_ALPHABETICAL = 1,
@@ -45,6 +52,7 @@ struct library_seek_anchor {
     bool is_date_mode;
     bool is_favorite;
     uint32_t first_item_index;
+    uint64_t cover_album_uids[LIBRARY_SEEK_COVER_COUNT];
 };
 
 uint64_t library_fnv1a_64(const char *text);

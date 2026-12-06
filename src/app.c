@@ -25,6 +25,7 @@
 #endif
 
 #define THOUSANDTHS_PER_ALBUM 1000.0f
+#define SEEK_COVER_PREFETCH_ARC_FRACTION 0.65f
 
 static size_t append_literal(char *output_buffer, size_t buffer_capacity, size_t offset,
                              const char *literal) {
@@ -398,9 +399,9 @@ static void prefetch_albums_covers(struct app_runtime *runtime,
     /* Keep an edge sleeve wanted when it first enters at near-zero opacity. */
     const int32_t candidates[] = {leading_edge, leading_edge + direction,
                                   trailing_edge - direction};
-    uint64_t album_uids[LIBRARY_COVER_PREFETCH_LIMIT];
+    uint64_t album_uids[sizeof(candidates) / sizeof(*candidates)];
     uint32_t album_count = 0u;
-    for (uint32_t candidate = 0u; candidate < LIBRARY_COVER_PREFETCH_LIMIT; candidate++) {
+    for (uint32_t candidate = 0u; candidate < sizeof(candidates) / sizeof(*candidates); candidate++) {
         int32_t album_index = candidates[candidate];
         if (album_index < 0 || (uint32_t)album_index >= albums->item_count) {
             continue;
@@ -412,6 +413,70 @@ static void prefetch_albums_covers(struct app_runtime *runtime,
         }
     }
     library_cover_cache_prefetch(&runtime->library_covers, album_uids, album_count);
+}
+
+static bool seek_destination_rows_pending(const struct library_controller *library,
+                                          const struct library_view_frame *albums) {
+    uint32_t destination =
+        library->seek_anchors[library->seek_anchor_index].first_item_index;
+    if (destination >= albums->item_count || albums->scroll_position != (float)destination) {
+        return false;
+    }
+    return library_controller_get_row(library, destination) == NULL ||
+           (destination > 0u && library_controller_get_row(library, destination - 1u) == NULL) ||
+           (destination + 1u < albums->item_count &&
+            library_controller_get_row(library, destination + 1u) == NULL);
+}
+
+static bool prefetch_seek_album_covers(struct app_runtime *runtime,
+                                       const struct library_view_frame *albums) {
+    const struct library_controller *library = &runtime->library;
+    int32_t anchor_count = (int32_t)library->seek_anchor_count;
+    int32_t anchor_index = library->seek_anchor_index;
+    if (albums == NULL || !runtime->hardware.sd_mounted || anchor_count < 2 ||
+        anchor_index < 0 || anchor_index >= anchor_count ||
+        (runtime->library_scan_started && !runtime->library_scan_finished_handled)) {
+        runtime->seek_cover_prediction_active = false;
+        return false;
+    }
+
+    /* Keep the old prediction through a detent until its visible rows have drawn.
+     * The viewport may arrive a frame after release as well as during the gesture. */
+    if (runtime->seek_cover_prediction_active &&
+        seek_destination_rows_pending(library, albums)) {
+        return true;
+    }
+    bool entering_seek =
+        library->pointer_mode == LIB_PTR_ARC_SCROLL &&
+        fabsf(library->arc_signed_sweep) >=
+            LIBRARY_SEEK_THRESHOLD_RADIANS * SEEK_COVER_PREFETCH_ARC_FRACTION;
+    if (library->pointer_mode != LIB_PTR_LETTER_SEARCH && !entering_seek) {
+        runtime->seek_cover_prediction_active = false;
+        return false;
+    }
+
+    if (!runtime->seek_cover_prediction_active ||
+        runtime->seek_cover_prediction_anchor != anchor_index) {
+        /* Both directions are covered. Keep priority stable within a detent so
+         * a small reversal cannot cancel work whose covers are still wanted. */
+        if (!runtime->seek_cover_prediction_active || library->arc_signed_sweep != 0.0f) {
+            runtime->seek_cover_prediction_backwards = library->arc_signed_sweep < 0.0f;
+        }
+        runtime->seek_cover_prediction_anchor = anchor_index;
+        runtime->seek_cover_prediction_active = true;
+    }
+
+    int32_t direction = runtime->seek_cover_prediction_backwards ? -1 : 1;
+    int32_t leading = (anchor_index + anchor_count + direction) % anchor_count;
+    int32_t trailing = (anchor_index + anchor_count - direction) % anchor_count;
+    uint64_t album_uids[LIBRARY_COVER_PREFETCH_LIMIT];
+    memcpy(album_uids, library->seek_anchors[leading].cover_album_uids,
+           sizeof(library->seek_anchors[leading].cover_album_uids));
+    memcpy(album_uids + LIBRARY_SEEK_COVER_COUNT, library->seek_anchors[trailing].cover_album_uids,
+           sizeof(library->seek_anchors[trailing].cover_album_uids));
+    library_cover_cache_prefetch(&runtime->library_covers, album_uids,
+                                 LIBRARY_COVER_PREFETCH_LIMIT);
+    return true;
 }
 
 static struct framebuffer_surface quick_seek_draw_surface(
@@ -566,8 +631,12 @@ static void render_home_screen(struct app_runtime *runtime) {
     if (frame_milliseconds >= FRAME_SLOW_THRESHOLD_MS) {
         runtime->perf_window_slow_frames++;
     }
-    if (DIALOS_ALBUMS_PREFETCH) {
-        prefetch_albums_covers(runtime, albums);
+    if (!prefetch_seek_album_covers(runtime, albums)) {
+        if (DIALOS_ALBUMS_PREFETCH) {
+            prefetch_albums_covers(runtime, albums);
+        } else {
+            library_cover_cache_prefetch(&runtime->library_covers, NULL, 0u);
+        }
     }
 }
 
@@ -1342,7 +1411,8 @@ void app_initialize(struct app_runtime *runtime, const struct platform_operation
         platform->crash_count_read != NULL ? platform->crash_count_read(platform->context) : 0u;
 
     logger_log_line(&runtime->logger, 0ull, "BOOT",
-                    "start appearance=%s crash_count=%u revision=%s albums_prefetch=%u",
+                    "start appearance=%s crash_count=%u revision=%s albums_prefetch=%u "
+                    "seek_prefetch=1",
                     runtime->appearance_mode == APPEARANCE_MODE_LIGHT ? "light" : "dark",
                     (unsigned)runtime->initial_crash_count, DIALOS_BUILD_REVISION,
                     (unsigned)DIALOS_ALBUMS_PREFETCH);

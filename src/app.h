@@ -148,6 +148,9 @@ struct app_runtime {
     bool quick_seek_frame_allocation_attempted;
     float albums_prefetch_scroll_position;
     bool albums_prefetch_backwards;
+    int32_t seek_cover_prediction_anchor;
+    bool seek_cover_prediction_active;
+    bool seek_cover_prediction_backwards;
     uint64_t last_slow_frame_log_ns;
     enum boot_phase last_logged_boot_phase;
     enum active_screen_id last_logged_home_screen;
