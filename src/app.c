@@ -13,6 +13,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef DIALOS_BUILD_REVISION
+#define DIALOS_BUILD_REVISION "unknown"
+#endif
+
 static size_t append_literal(char *output_buffer, size_t buffer_capacity, size_t offset,
                              const char *literal) {
     size_t index = 0u;
@@ -362,11 +366,19 @@ static void sync_home_telemetry(struct app_runtime *runtime) {
 }
 
 static void render_home_screen(struct app_runtime *runtime) {
-    uint64_t frame_start_ns = runtime->platform->monotonic_ns(runtime->platform->context);
+    const struct platform_operations *platform = runtime->platform;
+    uint64_t frame_start_nanoseconds = platform->monotonic_ns(platform->context);
     struct framebuffer_surface surface;
-    if (!runtime->platform->display_acquire_surface(runtime->platform->context, &surface)) {
+    if (!platform->display_acquire_surface(platform->context, &surface)) {
         return;
     }
+
+    bool drawing_albums = false;
+    uint64_t draw_start_nanoseconds = 0u;
+    struct library_cover_disk_timing artwork_timing = {
+        .monotonic_ns = platform->monotonic_ns,
+        .context = platform->context,
+    };
     if (runtime->keyboard.active) {
         runtime->perf_window_keyboard_frames++;
         render_draw_keyboard_frame(&surface, &runtime->keyboard, runtime->appearance_mode);
@@ -374,30 +386,80 @@ static void render_home_screen(struct app_runtime *runtime) {
         render_draw_now_playing_frame(&surface, &runtime->now_playing, &runtime->library_covers,
                                       runtime->appearance_mode);
     } else {
+        if (runtime->home.active_screen == ACTIVE_SCREEN_LIBRARY_SHELL) {
+            const struct library_view_frame *view =
+                library_controller_current_view(&runtime->library);
+            drawing_albums = view != NULL && view->kind == LIB_VIEW_ALBUMS;
+        }
+        if (drawing_albums) {
+            draw_start_nanoseconds = platform->monotonic_ns(platform->context);
+            runtime->library_covers.disk_timing = &artwork_timing;
+        }
         struct home_render_snapshot snapshot;
         home_controller_get_snapshot(&runtime->home, runtime->appearance_mode, &snapshot);
         render_draw_home_with_library_frame(&surface, &snapshot, &runtime->library);
+        if (drawing_albums) {
+            runtime->library_covers.disk_timing = NULL;
+        }
     }
-    runtime->platform->display_present_surface(runtime->platform->context);
 
-    uint64_t frame_end_ns = runtime->platform->monotonic_ns(runtime->platform->context);
-    uint32_t frame_ms = (uint32_t)elapsed_ms_since(frame_end_ns, frame_start_ns);
-    if (frame_ms > runtime->home_max_frame_ms) {
-        runtime->home_max_frame_ms = frame_ms;
+    uint64_t present_start_nanoseconds =
+        drawing_albums ? platform->monotonic_ns(platform->context) : 0u;
+    platform->display_present_surface(platform->context);
+    uint64_t frame_end_nanoseconds = platform->monotonic_ns(platform->context);
+
+    /* Consecutive presentations capture pacing, input, and work before rendering. */
+    uint64_t previous_presentation = runtime->last_home_presentation_nanoseconds;
+    runtime->last_home_presentation_nanoseconds = frame_end_nanoseconds;
+    if (drawing_albums && previous_presentation != 0u) {
+        uint64_t interval_nanoseconds = frame_end_nanoseconds - previous_presentation;
+        if (interval_nanoseconds > runtime->longest_albums_frame.interval_nanoseconds) {
+            runtime->longest_albums_frame = (struct albums_frame_timing){
+                .presented_nanoseconds = frame_end_nanoseconds,
+                .interval_nanoseconds = interval_nanoseconds,
+                .before_draw_nanoseconds = draw_start_nanoseconds - previous_presentation,
+                .artwork_disk_nanoseconds = artwork_timing.elapsed_nanoseconds,
+                .draw_nanoseconds = present_start_nanoseconds - draw_start_nanoseconds -
+                                    artwork_timing.elapsed_nanoseconds,
+                .present_nanoseconds = frame_end_nanoseconds - present_start_nanoseconds,
+            };
+        }
+    }
+
+    uint32_t frame_milliseconds =
+        (uint32_t)elapsed_ms_since(frame_end_nanoseconds, frame_start_nanoseconds);
+    if (frame_milliseconds > runtime->home_max_frame_ms) {
+        runtime->home_max_frame_ms = frame_milliseconds;
     }
     runtime->home_frames++;
     runtime->perf_window_frames++;
-    runtime->perf_window_total_frame_ms += frame_ms;
-    if (frame_ms > runtime->perf_window_max_frame_ms) {
-        runtime->perf_window_max_frame_ms = frame_ms;
+    runtime->perf_window_total_frame_ms += frame_milliseconds;
+    if (frame_milliseconds > runtime->perf_window_max_frame_ms) {
+        runtime->perf_window_max_frame_ms = frame_milliseconds;
     }
-    if (frame_ms >= FRAME_SLOW_THRESHOLD_MS) {
+    if (frame_milliseconds >= FRAME_SLOW_THRESHOLD_MS) {
         runtime->perf_window_slow_frames++;
     }
 }
 
-static void reset_perf_window(struct app_runtime *runtime, uint64_t now_ns) {
-    runtime->perf_window_start_ns = now_ns;
+static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_nanoseconds) {
+    const struct albums_frame_timing *timing = &runtime->longest_albums_frame;
+    if (timing->interval_nanoseconds == 0u) {
+        return;
+    }
+    logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_nanoseconds), "PERF",
+                    "albums frame_at_ms=%llu interval_ms=%llu before_draw_ms=%llu "
+                    "artwork_disk_ms=%llu draw_ms=%llu present_ms=%llu",
+                    (unsigned long long)runtime_uptime_ms(runtime, timing->presented_nanoseconds),
+                    (unsigned long long)(timing->interval_nanoseconds / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(timing->before_draw_nanoseconds / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(timing->artwork_disk_nanoseconds / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(timing->draw_nanoseconds / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(timing->present_nanoseconds / NANOSECONDS_PER_MILLISECOND));
+}
+
+static void reset_perf_window(struct app_runtime *runtime, uint64_t now_nanoseconds) {
+    runtime->perf_window_start_ns = now_nanoseconds;
     runtime->perf_window_frames = 0u;
     runtime->perf_window_keyboard_frames = 0u;
     runtime->perf_window_total_frame_ms = 0u;
@@ -405,6 +467,7 @@ static void reset_perf_window(struct app_runtime *runtime, uint64_t now_ns) {
     runtime->perf_window_max_tick_ms = 0u;
     runtime->perf_window_max_cover_ms = 0u;
     runtime->perf_window_slow_frames = 0u;
+    runtime->longest_albums_frame = (struct albums_frame_timing){0};
 }
 
 static void build_telemetry_snapshot(const struct app_runtime *runtime, bool is_shutdown_update,
@@ -1115,9 +1178,10 @@ void app_initialize(struct app_runtime *runtime, const struct platform_operation
     runtime->initial_crash_count =
         platform->crash_count_read != NULL ? platform->crash_count_read(platform->context) : 0u;
 
-    logger_log_line(&runtime->logger, 0ull, "BOOT", "start appearance=%s crash_count=%u",
+    logger_log_line(&runtime->logger, 0ull, "BOOT",
+                    "start appearance=%s crash_count=%u revision=%s",
                     runtime->appearance_mode == APPEARANCE_MODE_LIGHT ? "light" : "dark",
-                    (unsigned)runtime->initial_crash_count);
+                    (unsigned)runtime->initial_crash_count, DIALOS_BUILD_REVISION);
 
     if (crash_should_enter_screen(runtime->initial_crash_count)) {
         set_ui_state(runtime, UI_STATE_CRASH_SCREEN);
@@ -1375,6 +1439,7 @@ void app_handle_button_action(struct app_runtime *runtime, enum physical_button_
                 runtime->last_battery_poll_ns = now_ns;
                 runtime->last_home_tick_ns = now_ns;
                 reset_perf_window(runtime, now_ns);
+                runtime->last_home_presentation_nanoseconds = 0u;
                 runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
                 set_ui_state(runtime, UI_STATE_HOME);
                 render_home_screen(runtime);
@@ -2081,6 +2146,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 (unsigned)runtime->hardware.battery_percent,
                                 (unsigned)runtime->home.telemetry.volume_percent,
                                 (unsigned)runtime->perf_window_keyboard_frames);
+                log_albums_frame_timing(runtime, now_ns);
                 reset_perf_window(runtime, now_ns);
                 flush_runtime_logs(runtime, false);
             }

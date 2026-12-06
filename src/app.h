@@ -47,6 +47,15 @@ enum app_keyboard_purpose {
     APP_KBD_CREATE_PLAYLIST_AND_ADD_TRACK = 3
 };
 
+struct albums_frame_timing {
+    uint64_t presented_nanoseconds;
+    uint64_t interval_nanoseconds;
+    uint64_t before_draw_nanoseconds;
+    uint64_t artwork_disk_nanoseconds;
+    uint64_t draw_nanoseconds;
+    uint64_t present_nanoseconds;
+};
+
 struct app_runtime {
     const struct platform_operations *platform;
     enum ui_screen_state state;
@@ -111,6 +120,8 @@ struct app_runtime {
     uint32_t perf_window_max_tick_ms;
     uint32_t perf_window_max_cover_ms;
     uint32_t perf_window_slow_frames;
+    uint64_t last_home_presentation_nanoseconds;
+    struct albums_frame_timing longest_albums_frame;
     uint64_t last_slow_frame_log_ns;
     enum boot_phase last_logged_boot_phase;
     enum active_screen_id last_logged_home_screen;

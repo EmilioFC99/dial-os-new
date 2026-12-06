@@ -1519,6 +1519,48 @@ static void test_power_wake_resets_perf_window_counters(void) {
     app_destroy(&runtime);
 }
 
+static void test_albums_performance_logs_breakdown_of_longest_frame_interval(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    struct inbound_ipc_message aa24 = make_aa24_message(0u, 2u, 140u);
+    app_handle_ipc_message(&runtime, &aa24);
+    advance_runtime_ticks(&runtime, &fake, 9850u);
+    TEST_ASSERT_EQ_I32(UI_STATE_HOME, runtime.state);
+
+    advance_runtime_ticks(&runtime, &fake, 1100u);
+    runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
+    runtime.library.view_stack[0].kind = LIB_VIEW_ALBUMS;
+
+    fake.present_duration_ns = 2u * NANOSECONDS_PER_MILLISECOND;
+    fake.now_ns += 128u * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+
+    fake.present_duration_ns = 25u * NANOSECONDS_PER_MILLISECOND;
+    fake.now_ns += 20u * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+
+    fake.present_duration_ns = 0u;
+    runtime.keyboard.active = true;
+    fake.now_ns = runtime.perf_window_start_ns +
+                  HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+
+    const char *albums = strstr(fake.log_output, "PERF albums ");
+    TEST_ASSERT_TRUE(albums != NULL);
+    TEST_ASSERT_TRUE(strstr(albums, "artwork_disk_ms=0 draw_ms=0 present_ms=2") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "keyboard_frames=1") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, " revision=") != NULL);
+
+    fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_TRUE(strstr(albums + 1, "PERF albums ") == NULL);
+    app_destroy(&runtime);
+}
+
 static void test_boot_frame_overrun_resumes_without_extra_sleep(void) {
     struct fake_platform_context fake;
     struct platform_operations operations;
@@ -1563,4 +1605,5 @@ void run_app_tests(void) {
     RUN_TEST(test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc);
     RUN_TEST(test_playlist_keyboard_end_to_end);
     RUN_TEST(test_power_wake_resets_perf_window_counters);
+    RUN_TEST(test_albums_performance_logs_breakdown_of_longest_frame_interval);
 }

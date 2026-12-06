@@ -280,7 +280,14 @@ const uint16_t *library_cover_cache_lookup_or_load_disk(struct library_cover_cac
         is_album_pending(cache, album_id)) {
         return NULL;
     }
+    struct library_cover_disk_timing *timing = cache->disk_timing;
+    uint64_t disk_start_nanoseconds =
+        timing != NULL ? timing->monotonic_ns(timing->context) : 0u;
     const uint16_t *disk_hit = try_load_rgb565_from_disk(cache, album_id);
+    if (timing != NULL) {
+        timing->elapsed_nanoseconds +=
+            timing->monotonic_ns(timing->context) - disk_start_nanoseconds;
+    }
     if (disk_hit != NULL) {
         cache->window_disk_hits++;
     }

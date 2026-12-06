@@ -52,7 +52,15 @@ struct library_cover_fail_entry {
     char path[256];
 };
 
+struct library_cover_disk_timing {
+    uint64_t (*monotonic_ns)(void *context);
+    void *context;
+    uint64_t elapsed_nanoseconds;
+};
+
 struct library_cover_cache {
+    /* The UI thread attaches this only while drawing the measured frame. */
+    struct library_cover_disk_timing *disk_timing;
     char covers_directory[320];
     struct library_cover_slot *slots;
     uint64_t access_tick;
