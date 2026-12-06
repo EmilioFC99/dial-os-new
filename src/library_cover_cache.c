@@ -6,6 +6,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +30,39 @@
 #define STBI_NO_STDIO
 #include "third_party/stb_image.h"
 #pragma GCC diagnostic pop
+
+struct library_cover_prefetch {
+    pthread_t thread;
+    pthread_mutex_t mutex;
+    pthread_cond_t wake;
+    bool stopping;
+    char covers_directory[sizeof(((struct library_cover_cache *)0)->covers_directory)];
+    uint64_t generation;
+    uint64_t wanted[LIBRARY_COVER_PREFETCH_LIMIT];
+    uint64_t jobs[LIBRARY_COVER_PREFETCH_LIMIT];
+    uint32_t next_job;
+    uint32_t job_count;
+    struct {
+        uint64_t album_uid;
+        uint16_t pixels[LIBRARY_COVER_PIXEL_COUNT];
+    } ready[LIBRARY_COVER_PREFETCH_LIMIT];
+};
+
+static void stop_cover_prefetch(struct library_cover_cache *cache) {
+    struct library_cover_prefetch *prefetch = cache->prefetch;
+    if (prefetch == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&prefetch->mutex);
+    prefetch->stopping = true;
+    pthread_cond_signal(&prefetch->wake);
+    pthread_mutex_unlock(&prefetch->mutex);
+    (void)pthread_join(prefetch->thread, NULL);
+    pthread_cond_destroy(&prefetch->wake);
+    pthread_mutex_destroy(&prefetch->mutex);
+    free(prefetch);
+    cache->prefetch = NULL;
+}
 
 static void copy_path_bounded(char *output, size_t capacity, const char *input) {
     if (capacity == 0u) {
@@ -59,6 +95,7 @@ void library_cover_cache_set_directory(struct library_cover_cache *cache,
     if (cache == NULL) {
         return;
     }
+    stop_cover_prefetch(cache);
     copy_path_bounded(cache->covers_directory, sizeof(cache->covers_directory), covers_directory);
 }
 
@@ -66,6 +103,7 @@ void library_cover_cache_clear(struct library_cover_cache *cache) {
     if (cache == NULL) {
         return;
     }
+    stop_cover_prefetch(cache);
     library_cover_cache_cancel_boot_precache(cache);
     if (cache->slots != NULL) {
         memset(cache->slots, 0, LIBRARY_COVER_LRU_SLOTS * sizeof(struct library_cover_slot));
@@ -96,6 +134,7 @@ void library_cover_cache_destroy(struct library_cover_cache *cache) {
     if (cache == NULL) {
         return;
     }
+    stop_cover_prefetch(cache);
     library_cover_cache_cancel_boot_precache(cache);
     free(cache->slots);
     memset(cache, 0, sizeof(*cache));
@@ -211,16 +250,22 @@ bool library_cover_cache_request(struct library_cover_cache *cache, uint64_t alb
     return true;
 }
 
-bool library_cover_cache_format_shard_path(const struct library_cover_cache *cache,
-                                           uint64_t album_uid, char *path_out, size_t capacity) {
-    if (cache == NULL || cache->covers_directory[0] == '\0' || album_uid == 0ull ||
-        path_out == NULL || capacity == 0u) {
+static bool format_cover_shard_path(const char *covers_directory, uint64_t album_uid,
+                                    char *cover_path, size_t capacity) {
+    if (covers_directory[0] == '\0' || album_uid == 0ull ||
+        cover_path == NULL || capacity == 0u) {
         return false;
     }
-    uint32_t shard_bucket = (uint32_t)((album_uid >> 56u) & 0xFFu);
-    int written = snprintf(path_out, capacity, "%s/%02x/%016" PRIx64 ".rgb565",
-                           cache->covers_directory, (unsigned)shard_bucket, album_uid);
+    uint8_t shard_bucket = (uint8_t)(album_uid >> 56u);
+    int written = snprintf(cover_path, capacity, "%s/%02x/%016" PRIx64 ".rgb565",
+                           covers_directory, (unsigned)shard_bucket, album_uid);
     return written > 0 && (size_t)written < capacity;
+}
+
+bool library_cover_cache_format_shard_path(const struct library_cover_cache *cache,
+                                           uint64_t album_uid, char *path_out, size_t capacity) {
+    return cache != NULL &&
+           format_cover_shard_path(cache->covers_directory, album_uid, path_out, capacity);
 }
 
 bool library_cover_cache_unlink_album(const struct library_cover_cache *cache, uint64_t album_uid) {
@@ -241,33 +286,182 @@ static bool has_rgb565_on_disk(const struct library_cover_cache *cache, uint64_t
            (uint64_t)file_stat.st_size == (uint64_t)LIBRARY_COVER_BYTE_SIZE;
 }
 
+static FILE *open_rgb565_cover(const char *covers_directory, uint64_t album_uid) {
+    char cover_path[400];
+    if (!format_cover_shard_path(covers_directory, album_uid, cover_path, sizeof(cover_path))) {
+        return NULL;
+    }
+    struct stat cover_status;
+    if (stat(cover_path, &cover_status) != 0 ||
+        (uint64_t)cover_status.st_size != (uint64_t)LIBRARY_COVER_BYTE_SIZE) {
+        return NULL;
+    }
+    return library_fopen_readonly_noatime(cover_path);
+}
+
+static bool read_rgb565_cover(FILE *cover, uint16_t *pixels) {
+    size_t bytes_read = fread(pixels, 1u, LIBRARY_COVER_BYTE_SIZE, cover);
+    fclose(cover);
+    return bytes_read == LIBRARY_COVER_BYTE_SIZE;
+}
+
 static const uint16_t *try_load_rgb565_from_disk(struct library_cover_cache *cache,
                                                  uint64_t album_id) {
-    char cache_path[400];
-    if (!library_cover_cache_format_shard_path(cache, album_id, cache_path, sizeof(cache_path))) {
-        return NULL;
-    }
-    struct stat file_stat;
-    if (stat(cache_path, &file_stat) != 0 ||
-        (uint64_t)file_stat.st_size != (uint64_t)LIBRARY_COVER_BYTE_SIZE) {
-        return NULL;
-    }
-    FILE *file = library_fopen_readonly_noatime(cache_path);
-    if (file == NULL) {
+    FILE *cover = open_rgb565_cover(cache->covers_directory, album_id);
+    if (cover == NULL) {
         return NULL;
     }
     struct library_cover_slot *slot = allocate_lru_slot(cache, album_id);
     if (slot == NULL) {
-        fclose(file);
+        fclose(cover);
         return NULL;
     }
-    size_t read_bytes = fread(slot->pixels, 1u, LIBRARY_COVER_BYTE_SIZE, file);
-    fclose(file);
-    if (read_bytes != LIBRARY_COVER_BYTE_SIZE) {
+    if (!read_rgb565_cover(cover, slot->pixels)) {
         slot->occupied = false;
         return NULL;
     }
     return slot->pixels;
+}
+
+static void *cover_prefetch_worker(void *context) {
+    struct library_cover_prefetch *prefetch = context;
+#if defined(__linux__)
+    cpu_set_t worker_cores;
+    CPU_ZERO(&worker_cores);
+    CPU_SET(1, &worker_cores);
+    (void)pthread_setaffinity_np(pthread_self(), sizeof(worker_cores), &worker_cores);
+#endif
+    uint16_t pixels[LIBRARY_COVER_PIXEL_COUNT];
+    pthread_mutex_lock(&prefetch->mutex);
+    while (!prefetch->stopping) {
+        if (prefetch->next_job == prefetch->job_count) {
+            pthread_cond_wait(&prefetch->wake, &prefetch->mutex);
+            continue;
+        }
+        uint32_t job_index = prefetch->next_job++;
+        uint64_t album_uid = prefetch->jobs[job_index];
+        uint64_t generation = prefetch->generation;
+        pthread_mutex_unlock(&prefetch->mutex);
+
+        FILE *cover = open_rgb565_cover(prefetch->covers_directory, album_uid);
+        bool loaded = cover != NULL && read_rgb565_cover(cover, pixels);
+
+        pthread_mutex_lock(&prefetch->mutex);
+        if (loaded && !prefetch->stopping && generation == prefetch->generation) {
+            for (uint32_t index = 0u; index < LIBRARY_COVER_PREFETCH_LIMIT; index++) {
+                if (prefetch->ready[index].album_uid == 0u) {
+                    memcpy(prefetch->ready[index].pixels, pixels, sizeof(pixels));
+                    prefetch->ready[index].album_uid = album_uid;
+                    break;
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&prefetch->mutex);
+    return NULL;
+}
+
+static struct library_cover_prefetch *start_cover_prefetch(const char *covers_directory) {
+    struct library_cover_prefetch *prefetch = calloc(1u, sizeof(*prefetch));
+    if (prefetch == NULL) {
+        return NULL;
+    }
+    copy_path_bounded(prefetch->covers_directory, sizeof(prefetch->covers_directory),
+                      covers_directory);
+    if (pthread_mutex_init(&prefetch->mutex, NULL) == 0) {
+        if (pthread_cond_init(&prefetch->wake, NULL) == 0) {
+            if (pthread_create(&prefetch->thread, NULL, cover_prefetch_worker, prefetch) == 0) {
+                return prefetch;
+            }
+            pthread_cond_destroy(&prefetch->wake);
+        }
+        pthread_mutex_destroy(&prefetch->mutex);
+    }
+    free(prefetch);
+    return NULL;
+}
+
+static bool cover_prefetch_contains(const uint64_t *album_uids, uint64_t album_uid) {
+    for (uint32_t index = 0u; index < LIBRARY_COVER_PREFETCH_LIMIT; index++) {
+        if (album_uids[index] == album_uid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool cover_prefetch_is_ready(const struct library_cover_prefetch *prefetch,
+                                    uint64_t album_uid) {
+    for (uint32_t index = 0u; index < LIBRARY_COVER_PREFETCH_LIMIT; index++) {
+        if (prefetch->ready[index].album_uid == album_uid) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void library_cover_cache_prefetch(struct library_cover_cache *cache, const uint64_t *album_uids,
+                                  uint32_t album_count) {
+    if (cache == NULL || cache->slots == NULL || cache->covers_directory[0] == '\0' ||
+        (album_uids == NULL && album_count > 0u)) {
+        return;
+    }
+    uint64_t wanted[LIBRARY_COVER_PREFETCH_LIMIT] = {0};
+    uint32_t wanted_count = 0u;
+    for (uint32_t index = 0u; index < album_count && index < LIBRARY_COVER_PREFETCH_LIMIT; index++) {
+        if (!cover_prefetch_contains(wanted, album_uids[index])) {
+            wanted[wanted_count++] = album_uids[index];
+        }
+    }
+    if (cache->prefetch == NULL && wanted_count > 0u) {
+        cache->prefetch = start_cover_prefetch(cache->covers_directory);
+    }
+    struct library_cover_prefetch *prefetch = cache->prefetch;
+    if (prefetch == NULL || memcmp(prefetch->wanted, wanted, sizeof(wanted)) == 0 ||
+        pthread_mutex_trylock(&prefetch->mutex) != 0) {
+        return;
+    }
+
+    /* Replacing the pending window makes a completed read from a reversal disposable. */
+    memcpy(prefetch->wanted, wanted, sizeof(wanted));
+    prefetch->generation++;
+    prefetch->next_job = 0u;
+    prefetch->job_count = 0u;
+    for (uint32_t index = 0u; index < LIBRARY_COVER_PREFETCH_LIMIT; index++) {
+        if (!cover_prefetch_contains(wanted, prefetch->ready[index].album_uid)) {
+            prefetch->ready[index].album_uid = 0u;
+        }
+    }
+    for (uint32_t index = 0u; index < wanted_count; index++) {
+        uint64_t album_uid = wanted[index];
+        if (!cover_prefetch_is_ready(prefetch, album_uid) && !has_slot_in_ram(cache, album_uid) &&
+            !is_album_marked_failed(cache, album_uid) && !is_album_pending(cache, album_uid)) {
+            prefetch->jobs[prefetch->job_count++] = album_uid;
+        }
+    }
+    pthread_cond_signal(&prefetch->wake);
+    pthread_mutex_unlock(&prefetch->mutex);
+}
+
+const uint16_t *library_cover_cache_take_prefetched(struct library_cover_cache *cache,
+                                                     uint64_t album_uid) {
+    struct library_cover_prefetch *prefetch = cache != NULL ? cache->prefetch : NULL;
+    if (prefetch == NULL || album_uid == 0u || pthread_mutex_trylock(&prefetch->mutex) != 0) {
+        return NULL;
+    }
+    struct library_cover_slot *slot = NULL;
+    for (uint32_t index = 0u; index < LIBRARY_COVER_PREFETCH_LIMIT; index++) {
+        if (prefetch->ready[index].album_uid == album_uid) {
+            slot = allocate_lru_slot(cache, album_uid);
+            if (slot != NULL) {
+                memcpy(slot->pixels, prefetch->ready[index].pixels, sizeof(slot->pixels));
+                prefetch->ready[index].album_uid = 0u;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&prefetch->mutex);
+    return slot != NULL ? slot->pixels : NULL;
 }
 
 const uint16_t *library_cover_cache_lookup_or_load_disk(struct library_cover_cache *cache,
@@ -281,6 +475,13 @@ const uint16_t *library_cover_cache_lookup_or_load_disk(struct library_cover_cac
         return NULL;
     }
     struct library_cover_disk_timing *timing = cache->disk_timing;
+    const uint16_t *prefetched = library_cover_cache_take_prefetched(cache, album_id);
+    if (prefetched != NULL) {
+        if (timing != NULL) {
+            timing->prefetch_hits++;
+        }
+        return prefetched;
+    }
     uint64_t disk_start_nanoseconds =
         timing != NULL ? timing->monotonic_ns(timing->context) : 0u;
     const uint16_t *disk_hit = try_load_rgb565_from_disk(cache, album_id);
@@ -579,8 +780,15 @@ bool library_cover_cache_request_from_db(struct library_cover_cache *cache,
         return false;
     }
     struct library_db_cover_job job;
-    if (!library_db_get_album_cover_job(database, album_row_id, &job) ||
-        job.cover_source_kind == LIBRARY_COVER_NONE || job.source_path[0] == '\0') {
+    struct library_cover_disk_timing *timing = cache->disk_timing;
+    uint64_t request_start_nanoseconds =
+        timing != NULL ? timing->monotonic_ns(timing->context) : 0u;
+    bool found = library_db_get_album_cover_job(database, album_row_id, &job);
+    if (timing != NULL) {
+        timing->request_nanoseconds +=
+            timing->monotonic_ns(timing->context) - request_start_nanoseconds;
+    }
+    if (!found || job.cover_source_kind == LIBRARY_COVER_NONE || job.source_path[0] == '\0') {
         return false;
     }
     cache->request_database = database;

@@ -54,6 +54,9 @@ struct albums_frame_timing {
     uint64_t artwork_disk_nanoseconds;
     uint64_t draw_nanoseconds;
     uint64_t present_nanoseconds;
+    uint64_t cover_request_nanoseconds;
+    uint64_t crate_nanoseconds;
+    uint32_t prefetch_hits;
 };
 
 struct app_runtime {
@@ -122,6 +125,9 @@ struct app_runtime {
     uint32_t perf_window_slow_frames;
     uint64_t last_home_presentation_nanoseconds;
     struct albums_frame_timing longest_albums_frame;
+    uint32_t perf_window_albums_prefetch_hits;
+    float albums_prefetch_scroll_position;
+    bool albums_prefetch_backwards;
     uint64_t last_slow_frame_log_ns;
     enum boot_phase last_logged_boot_phase;
     enum active_screen_id last_logged_home_screen;

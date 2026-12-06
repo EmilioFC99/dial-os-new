@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -365,6 +366,46 @@ static void sync_home_telemetry(struct app_runtime *runtime) {
     }
 }
 
+static void prefetch_albums_covers(struct app_runtime *runtime,
+                                   const struct library_view_frame *albums) {
+    if (albums == NULL || !runtime->hardware.sd_mounted ||
+        (runtime->library_scan_started && !runtime->library_scan_finished_handled)) {
+        runtime->albums_prefetch_scroll_position = 0.0f;
+        runtime->albums_prefetch_backwards = false;
+        library_cover_cache_prefetch(&runtime->library_covers, NULL, 0u);
+        return;
+    }
+
+    float scroll_position = albums->scroll_position;
+    if (scroll_position != runtime->albums_prefetch_scroll_position) {
+        runtime->albums_prefetch_backwards =
+            scroll_position < runtime->albums_prefetch_scroll_position;
+        runtime->albums_prefetch_scroll_position = scroll_position;
+    }
+    int32_t left_edge = (int32_t)ceilf(scroll_position - LIBRARY_CRATE_VISIBLE_ALBUM_RADIUS);
+    int32_t right_edge = (int32_t)floorf(scroll_position + LIBRARY_CRATE_VISIBLE_ALBUM_RADIUS);
+    int32_t direction = runtime->albums_prefetch_backwards ? -1 : 1;
+    int32_t leading_edge = direction < 0 ? left_edge : right_edge;
+    int32_t trailing_edge = direction < 0 ? right_edge : left_edge;
+    /* Keep an edge sleeve wanted when it first enters at near-zero opacity. */
+    const int32_t candidates[] = {leading_edge, leading_edge + direction,
+                                  trailing_edge - direction};
+    uint64_t album_uids[LIBRARY_COVER_PREFETCH_LIMIT];
+    uint32_t album_count = 0u;
+    for (uint32_t candidate = 0u; candidate < LIBRARY_COVER_PREFETCH_LIMIT; candidate++) {
+        int32_t album_index = candidates[candidate];
+        if (album_index < 0 || (uint32_t)album_index >= albums->item_count) {
+            continue;
+        }
+        const struct library_db_row *album =
+            library_controller_get_row(&runtime->library, (uint32_t)album_index);
+        if (album != NULL && album->uid != 0u && album->cover_source_kind != LIBRARY_COVER_NONE) {
+            album_uids[album_count++] = album->uid;
+        }
+    }
+    library_cover_cache_prefetch(&runtime->library_covers, album_uids, album_count);
+}
+
 static void render_home_screen(struct app_runtime *runtime) {
     const struct platform_operations *platform = runtime->platform;
     uint64_t frame_start_nanoseconds = platform->monotonic_ns(platform->context);
@@ -373,7 +414,7 @@ static void render_home_screen(struct app_runtime *runtime) {
         return;
     }
 
-    bool drawing_albums = false;
+    const struct library_view_frame *albums = NULL;
     uint64_t draw_start_nanoseconds = 0u;
     struct library_cover_disk_timing artwork_timing = {
         .monotonic_ns = platform->monotonic_ns,
@@ -389,29 +430,32 @@ static void render_home_screen(struct app_runtime *runtime) {
         if (runtime->home.active_screen == ACTIVE_SCREEN_LIBRARY_SHELL) {
             const struct library_view_frame *view =
                 library_controller_current_view(&runtime->library);
-            drawing_albums = view != NULL && view->kind == LIB_VIEW_ALBUMS;
+            if (view != NULL && view->kind == LIB_VIEW_ALBUMS) {
+                albums = view;
+            }
         }
-        if (drawing_albums) {
+        if (albums != NULL) {
             draw_start_nanoseconds = platform->monotonic_ns(platform->context);
             runtime->library_covers.disk_timing = &artwork_timing;
         }
         struct home_render_snapshot snapshot;
         home_controller_get_snapshot(&runtime->home, runtime->appearance_mode, &snapshot);
         render_draw_home_with_library_frame(&surface, &snapshot, &runtime->library);
-        if (drawing_albums) {
+        if (albums != NULL) {
             runtime->library_covers.disk_timing = NULL;
+            runtime->perf_window_albums_prefetch_hits += artwork_timing.prefetch_hits;
         }
     }
 
     uint64_t present_start_nanoseconds =
-        drawing_albums ? platform->monotonic_ns(platform->context) : 0u;
+        albums != NULL ? platform->monotonic_ns(platform->context) : 0u;
     platform->display_present_surface(platform->context);
     uint64_t frame_end_nanoseconds = platform->monotonic_ns(platform->context);
 
     /* Consecutive presentations capture pacing, input, and work before rendering. */
     uint64_t previous_presentation = runtime->last_home_presentation_nanoseconds;
     runtime->last_home_presentation_nanoseconds = frame_end_nanoseconds;
-    if (drawing_albums && previous_presentation != 0u) {
+    if (albums != NULL && previous_presentation != 0u) {
         uint64_t interval_nanoseconds = frame_end_nanoseconds - previous_presentation;
         if (interval_nanoseconds > runtime->longest_albums_frame.interval_nanoseconds) {
             runtime->longest_albums_frame = (struct albums_frame_timing){
@@ -422,6 +466,9 @@ static void render_home_screen(struct app_runtime *runtime) {
                 .draw_nanoseconds = present_start_nanoseconds - draw_start_nanoseconds -
                                     artwork_timing.elapsed_nanoseconds,
                 .present_nanoseconds = frame_end_nanoseconds - present_start_nanoseconds,
+                .cover_request_nanoseconds = artwork_timing.request_nanoseconds,
+                .crate_nanoseconds = artwork_timing.crate_nanoseconds,
+                .prefetch_hits = artwork_timing.prefetch_hits,
             };
         }
     }
@@ -440,6 +487,7 @@ static void render_home_screen(struct app_runtime *runtime) {
     if (frame_milliseconds >= FRAME_SLOW_THRESHOLD_MS) {
         runtime->perf_window_slow_frames++;
     }
+    prefetch_albums_covers(runtime, albums);
 }
 
 static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_nanoseconds) {
@@ -449,13 +497,19 @@ static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_na
     }
     logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_nanoseconds), "PERF",
                     "albums frame_at_ms=%llu interval_ms=%llu before_draw_ms=%llu "
-                    "artwork_disk_ms=%llu draw_ms=%llu present_ms=%llu",
+                    "artwork_disk_ms=%llu draw_ms=%llu present_ms=%llu "
+                    "cover_db_ms=%llu crate_ms=%llu prefetch=%u prefetch_window=%u",
                     (unsigned long long)runtime_uptime_ms(runtime, timing->presented_nanoseconds),
                     (unsigned long long)(timing->interval_nanoseconds / NANOSECONDS_PER_MILLISECOND),
                     (unsigned long long)(timing->before_draw_nanoseconds / NANOSECONDS_PER_MILLISECOND),
                     (unsigned long long)(timing->artwork_disk_nanoseconds / NANOSECONDS_PER_MILLISECOND),
                     (unsigned long long)(timing->draw_nanoseconds / NANOSECONDS_PER_MILLISECOND),
-                    (unsigned long long)(timing->present_nanoseconds / NANOSECONDS_PER_MILLISECOND));
+                    (unsigned long long)(timing->present_nanoseconds / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(timing->cover_request_nanoseconds /
+                                         NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(timing->crate_nanoseconds / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned)timing->prefetch_hits,
+                    (unsigned)runtime->perf_window_albums_prefetch_hits);
 }
 
 static void reset_perf_window(struct app_runtime *runtime, uint64_t now_nanoseconds) {
@@ -468,6 +522,7 @@ static void reset_perf_window(struct app_runtime *runtime, uint64_t now_nanoseco
     runtime->perf_window_max_cover_ms = 0u;
     runtime->perf_window_slow_frames = 0u;
     runtime->longest_albums_frame = (struct albums_frame_timing){0};
+    runtime->perf_window_albums_prefetch_hits = 0u;
 }
 
 static void build_telemetry_snapshot(const struct app_runtime *runtime, bool is_shutdown_update,
@@ -1011,21 +1066,21 @@ static void begin_library_mount_sync(struct app_runtime *runtime) {
     now_playing_media_clear(&runtime->now_playing_media);
     library_db_scanner_cancel(&runtime->library_scanner);
     library_cover_cache_cancel_boot_precache(&runtime->library_covers);
+    library_cover_cache_set_directory(&runtime->library_covers, covers_directory);
     if (runtime->library_db_open_ok) {
         flush_playback_persistence(runtime);
         library_db_close(&runtime->library_db);
         runtime->library_db_open_ok = false;
     }
 
-    library_cover_cache_set_directory(&runtime->library_covers, covers_directory);
     runtime->library_db_open_ok = library_db_open(&runtime->library_db, dialos_directory);
     if (runtime->library_db_open_ok) {
-        uint64_t now_ns = runtime->platform != NULL
+        uint64_t now_nanoseconds = runtime->platform != NULL
                               ? runtime->platform->monotonic_ns(runtime->platform->context)
                               : 0ull;
         library_controller_refresh_catalog_views(&runtime->library);
         sync_library_counts_to_home(runtime);
-        maybe_restore_playback_state(runtime, now_ns);
+        maybe_restore_playback_state(runtime, now_nanoseconds);
     }
     runtime->library_scan_finished_handled = false;
     runtime->boot_cover_precache_started = false;
@@ -1040,18 +1095,18 @@ static void begin_library_mount_sync(struct app_runtime *runtime) {
         runtime->library_scan_finished_handled = true;
     }
     if (runtime->state == UI_STATE_BOOT_ANIMATION || runtime->state == UI_STATE_WARNING) {
-        struct library_db_scan_snapshot scan_snap;
-        library_db_scanner_poll(&runtime->library_scanner, &scan_snap);
+        struct library_db_scan_snapshot scan_snapshot;
+        library_db_scanner_poll(&runtime->library_scanner, &scan_snapshot);
         struct library_db_counts counts;
         memset(&counts, 0, sizeof(counts));
         if (runtime->library_db_open_ok) {
             (void)library_db_read_counts(&runtime->library_db, &counts);
         }
-        bool scan_ready = !runtime->library_scan_started || scan_snap.ready;
+        bool scan_ready = !runtime->library_scan_started || scan_snapshot.ready;
         boot_controller_update_library_scan(
-            &runtime->boot, (uint32_t)scan_snap.phase, scan_snap.discovered_files,
-            scan_snap.scanned_files, counts.albums, counts.tracks,
-            scan_snap.music_root_exists, scan_ready);
+            &runtime->boot, (uint32_t)scan_snapshot.phase, scan_snapshot.discovered_files,
+            scan_snapshot.scanned_files, counts.albums, counts.tracks,
+            scan_snapshot.music_root_exists, scan_ready);
     }
 }
 

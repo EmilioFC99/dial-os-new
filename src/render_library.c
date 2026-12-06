@@ -1235,35 +1235,40 @@ static void draw_albums_crate_body(const struct framebuffer_surface *surface,
         return;
     }
 
+    struct library_cover_disk_timing *timing =
+        controller->cover_cache != NULL ? controller->cover_cache->disk_timing : NULL;
+    uint64_t crate_start_nanoseconds =
+        timing != NULL ? timing->monotonic_ns(timing->context) : 0u;
+
     float shelf_half = render_lerp_f32(24.0f, 118.0f, render_normalize_range(crate_factor, 0.36f, 0.85f));
     render_draw_line_aa(surface, (float)SCREEN_CENTER_X - shelf_half, 219.0f,
                         (float)SCREEN_CENTER_X + shelf_half, 219.0f, 1.0f, palette->hairline_strong,
                         0.45f * body_alpha * render_normalize_range(crate_factor, 0.36f, 0.85f));
 
-    int32_t min_idx = (int32_t)floorf(view->scroll_position) - 3;
-    int32_t max_idx = (int32_t)ceilf(view->scroll_position) + 3;
-    if (min_idx < 0) {
-        min_idx = 0;
+    int32_t first_index = (int32_t)floorf(view->scroll_position) - 3;
+    int32_t last_index = (int32_t)ceilf(view->scroll_position) + 3;
+    if (first_index < 0) {
+        first_index = 0;
     }
-    if ((uint32_t)max_idx >= view->item_count) {
-        max_idx = (int32_t)(view->item_count - 1u);
+    if ((uint32_t)last_index >= view->item_count) {
+        last_index = (int32_t)(view->item_count - 1u);
     }
 
     int32_t draw_order[8];
     uint32_t draw_count = 0u;
-    for (int32_t idx = min_idx; idx <= max_idx && draw_count < 8u; idx++) {
-        if (fabsf((float)idx - view->scroll_position) <= 1.85f) {
-            draw_order[draw_count++] = idx;
+    for (int32_t album_index = first_index; album_index <= last_index && draw_count < 8u; album_index++) {
+        if (fabsf((float)album_index - view->scroll_position) <= LIBRARY_CRATE_VISIBLE_ALBUM_RADIUS) {
+            draw_order[draw_count++] = album_index;
         }
     }
     for (uint32_t pass = 1u; pass < draw_count; pass++) {
-        for (uint32_t cur = pass; cur > 0u; cur--) {
-            float d_prev = fabsf((float)draw_order[cur - 1u] - view->scroll_position);
-            float d_cur = fabsf((float)draw_order[cur] - view->scroll_position);
-            if (d_prev < d_cur) {
-                int32_t tmp = draw_order[cur - 1u];
-                draw_order[cur - 1u] = draw_order[cur];
-                draw_order[cur] = tmp;
+        for (uint32_t order_index = pass; order_index > 0u; order_index--) {
+            float previous_distance = fabsf((float)draw_order[order_index - 1u] - view->scroll_position);
+            float current_distance = fabsf((float)draw_order[order_index] - view->scroll_position);
+            if (previous_distance < current_distance) {
+                int32_t previous_album_index = draw_order[order_index - 1u];
+                draw_order[order_index - 1u] = draw_order[order_index];
+                draw_order[order_index] = previous_album_index;
             }
         }
     }
@@ -1272,17 +1277,17 @@ static void draw_albums_crate_body(const struct framebuffer_surface *surface,
     float neighbor_alpha = render_normalize_range(crate_factor, 0.36f, 0.92f);
 
     for (uint32_t slot = 0u; slot < draw_count; slot++) {
-        int32_t idx = draw_order[slot];
-        float delta = (float)idx - view->scroll_position;
-        float abs_delta = fabsf(delta);
-        float focus_weight = render_clamp_f32(1.0f - abs_delta, 0.0f, 1.0f);
-        bool is_hero = (abs_delta < 0.5f);
+        int32_t album_index = draw_order[slot];
+        float delta = (float)album_index - view->scroll_position;
+        float album_distance = fabsf(delta);
+        float focus_weight = render_clamp_f32(1.0f - album_distance, 0.0f, 1.0f);
+        bool is_hero = (album_distance < 0.5f);
 
         float sleeve_size =
             render_lerp_f32(86.0f, 120.0f, render_ease_in_out_cubic(focus_weight));
-        float cx = (float)SCREEN_CENTER_X - focus_weight * 8.0f + delta * LIBRARY_CRATE_SPACING_PX;
-        float cy = LIBRARY_CRATE_CENTER_Y + fminf(abs_delta, 1.5f) * 6.0f;
-        float alpha = (1.0f - render_normalize_range(abs_delta, 1.15f, 1.85f)) *
+        float center_x = (float)SCREEN_CENTER_X - focus_weight * 8.0f + delta * LIBRARY_CRATE_SPACING_PX;
+        float center_y = LIBRARY_CRATE_CENTER_Y + fminf(album_distance, 1.5f) * 6.0f;
+        float alpha = (1.0f - render_normalize_range(album_distance, 1.15f, LIBRARY_CRATE_VISIBLE_ALBUM_RADIUS)) *
                       render_lerp_f32(0.32f, 1.0f, render_ease_in_out_cubic(focus_weight)) *
                       body_alpha;
 
@@ -1291,69 +1296,73 @@ static void draw_albums_crate_body(const struct framebuffer_surface *surface,
                 struct library_hub_tile_rect tile_rect;
                 library_compute_hub_tile_rect(LIB_HUB_ALBUMS, controller->view_stack[0].scroll_position,
                                               &tile_rect);
-                float start_cx = tile_rect.center_x - 19.0f * tile_rect.size_scale * 0.24f;
-                float start_cy = tile_rect.center_y - 14.0f * tile_rect.size_scale;
+                float start_center_x = tile_rect.center_x - 19.0f * tile_rect.size_scale * 0.24f;
+                float start_center_y = tile_rect.center_y - 14.0f * tile_rect.size_scale;
                 float start_size = 2.0f * 19.0f * tile_rect.size_scale * 0.70f;
-                cx = render_lerp_f32(start_cx, cx, render_ease_in_out_cubic(crate_factor));
-                cy = render_lerp_f32(start_cy, cy, render_ease_in_out_cubic(crate_factor));
+                center_x = render_lerp_f32(start_center_x, center_x, render_ease_in_out_cubic(crate_factor));
+                center_y = render_lerp_f32(start_center_y, center_y, render_ease_in_out_cubic(crate_factor));
                 sleeve_size = render_lerp_f32(start_size, sleeve_size,
                                               render_ease_out_cubic(crate_factor));
             } else {
                 sleeve_size *= render_lerp_f32(0.86f, 1.0f, neighbor_ease);
-                cx += (delta < 0.0f ? -120.0f : 120.0f) * (1.0f - neighbor_ease);
+                center_x += (delta < 0.0f ? -120.0f : 120.0f) * (1.0f - neighbor_ease);
                 alpha *= neighbor_alpha;
             }
         }
 
-        const struct library_db_row *album = library_controller_get_row(controller, idx);
+        const struct library_db_row *album = library_controller_get_row(controller, album_index);
         if (album == NULL) {
             continue;
         }
         if (controller->has_active_track && controller->is_playing &&
             controller->active_album_id == album->id) {
-            cy += sinf(controller->elapsed_seconds * 1.7f + (float)idx * 1.4f) *
+            center_y += sinf(controller->elapsed_seconds * 1.7f + (float)album_index * 1.4f) *
                   render_lerp_f32(0.8f, 2.2f, focus_weight) * crate_factor;
         }
 
-        draw_crate_album_sleeve_and_disc(surface, controller, album, cx, cy, sleeve_size, delta,
+        draw_crate_album_sleeve_and_disc(surface, controller, album, center_x, center_y, sleeve_size, delta,
                                          focus_weight, alpha, true, palette, is_dark);
     }
 
     float bottom_ease = render_ease_out_expo(render_normalize_range(crate_factor, 0.42f, 0.96f));
     float bottom_alpha = body_alpha * bottom_ease;
-    float bottom_dy = (1.0f - bottom_ease) * 22.0f;
+    float bottom_offset_y = (1.0f - bottom_ease) * 22.0f;
 
-    int32_t focused = (int32_t)lroundf(view->scroll_position);
-    if (focused < 0) {
-        focused = 0;
+    int32_t focused_index = (int32_t)lroundf(view->scroll_position);
+    if (focused_index < 0) {
+        focused_index = 0;
     }
-    if ((uint32_t)focused >= view->item_count) {
-        focused = (int32_t)(view->item_count - 1u);
+    if ((uint32_t)focused_index >= view->item_count) {
+        focused_index = (int32_t)(view->item_count - 1u);
     }
-    float offset = view->scroll_position - (float)focused;
+    float offset = view->scroll_position - (float)focused_index;
     float text_alpha = bottom_alpha * render_clamp_f32(1.0f - fabsf(offset) * 1.8f, 0.0f, 1.0f);
-    float text_dx = -offset * 24.0f;
+    float text_offset_x = -offset * 24.0f;
 
     const struct library_db_row *focused_album =
-        library_controller_get_row(controller, (uint32_t)focused);
+        library_controller_get_row(controller, (uint32_t)focused_index);
     if (focused_album != NULL) {
         render_draw_marquee_text(surface, FONT_STYLE_DISPLAY_18, focused_album->title,
-                                 (float)SCREEN_CENTER_X + text_dx, 235.0f + bottom_dy, 224.0f,
+                                 (float)SCREEN_CENTER_X + text_offset_x, 235.0f + bottom_offset_y, 224.0f,
                                  controller->elapsed_seconds, palette->ink_primary, text_alpha);
-        char meta_line[160];
-        snprintf(meta_line, sizeof(meta_line), "%s \xC2\xB7 %u TRACKS", focused_album->subtitle,
+        char album_metadata[160];
+        snprintf(album_metadata, sizeof(album_metadata), "%s \xC2\xB7 %u TRACKS", focused_album->subtitle,
                  (unsigned)focused_album->count);
-        render_draw_marquee_text(surface, FONT_STYLE_MONO_9, meta_line,
-                                 (float)SCREEN_CENTER_X + text_dx, 254.0f + bottom_dy, 214.0f,
+        render_draw_marquee_text(surface, FONT_STYLE_MONO_9, album_metadata,
+                                 (float)SCREEN_CENTER_X + text_offset_x, 254.0f + bottom_offset_y, 214.0f,
                                  controller->elapsed_seconds, palette->ink_secondary, text_alpha);
     }
 
     enum library_sort_mode album_sort = library_controller_effective_sort_mode(controller, view);
     float sort_bob = sinf(controller->elapsed_seconds * 2.4f + 1.2f) * 1.1f;
     draw_floating_sort_pill(surface, LIBRARY_CRATE_SORT_BTN_X,
-                            LIBRARY_CRATE_SORT_BTN_Y + sort_bob + bottom_dy, album_sort,
+                            LIBRARY_CRATE_SORT_BTN_Y + sort_bob + bottom_offset_y, album_sort,
                             album_sort != LIBRARY_SORT_ALPHABETICAL, palette, is_dark,
                             bottom_alpha);
+    if (timing != NULL) {
+        timing->crate_nanoseconds +=
+            timing->monotonic_ns(timing->context) - crate_start_nanoseconds;
+    }
 }
 
 static void draw_overlays(const struct framebuffer_surface *surface,

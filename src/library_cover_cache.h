@@ -13,6 +13,7 @@
 #define LIBRARY_COVER_PIXEL_COUNT (LIBRARY_COVER_SIZE_PX * LIBRARY_COVER_SIZE_PX)
 #define LIBRARY_COVER_BYTE_SIZE (LIBRARY_COVER_PIXEL_COUNT * sizeof(uint16_t))
 #define LIBRARY_COVER_LRU_SLOTS 256u
+#define LIBRARY_COVER_PREFETCH_LIMIT 3u
 #define LIBRARY_COVER_BOOT_RAM_PRELOAD_LIMIT 64u
 #define LIBRARY_COVER_PRECACHE_STAT_BUDGET_NS 2000000ull
 #define LIBRARY_COVER_PENDING_QUEUE_CAPACITY 12u
@@ -56,11 +57,17 @@ struct library_cover_disk_timing {
     uint64_t (*monotonic_ns)(void *context);
     void *context;
     uint64_t elapsed_nanoseconds;
+    uint64_t request_nanoseconds;
+    uint64_t crate_nanoseconds;
+    uint32_t prefetch_hits;
 };
+
+struct library_cover_prefetch;
 
 struct library_cover_cache {
     /* The UI thread attaches this only while drawing the measured frame. */
     struct library_cover_disk_timing *disk_timing;
+    struct library_cover_prefetch *prefetch;
     char covers_directory[320];
     struct library_cover_slot *slots;
     uint64_t access_tick;
@@ -118,6 +125,10 @@ bool library_cover_cache_format_shard_path(const struct library_cover_cache *cac
                                            uint64_t album_uid, char *path_out, size_t capacity);
 bool library_cover_cache_unlink_album(const struct library_cover_cache *cache, uint64_t album_uid);
 
+void library_cover_cache_prefetch(struct library_cover_cache *cache, const uint64_t *album_uids,
+                                  uint32_t album_count);
+const uint16_t *library_cover_cache_take_prefetched(struct library_cover_cache *cache,
+                                                     uint64_t album_uid);
 const uint16_t *library_cover_cache_lookup(struct library_cover_cache *cache, uint64_t album_id);
 const uint16_t *library_cover_cache_lookup_or_load_disk(struct library_cover_cache *cache,
                                                         uint64_t album_id);
