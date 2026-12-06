@@ -160,6 +160,57 @@ static uint32_t read_self_rss_kb(void) {
     return rss_kb;
 }
 
+static void read_process_memory(struct memory_snapshot *snapshot) {
+    FILE *status = fopen(PATH_PROC_SELF_STATUS, "r");
+    if (status == NULL) {
+        return;
+    }
+    char line[256];
+    while (fgets(line, sizeof(line), status) != NULL) {
+        int32_t kibibytes;
+        if (sscanf(line, "VmRSS: %d kB", &kibibytes) == 1) {
+            snapshot->rss_kib = kibibytes;
+        } else if (sscanf(line, "VmHWM: %d kB", &kibibytes) == 1) {
+            snapshot->high_water_kib = kibibytes;
+        }
+    }
+    fclose(status);
+}
+
+static void read_system_memory(struct memory_snapshot *snapshot) {
+    FILE *memory = fopen(PATH_PROC_MEMINFO, "r");
+    if (memory == NULL) {
+        return;
+    }
+    char line[128];
+    while (fgets(line, sizeof(line), memory) != NULL) {
+        int32_t kibibytes;
+        if (sscanf(line, "MemTotal: %d kB", &kibibytes) == 1) {
+            snapshot->total_kib = kibibytes;
+        } else if (sscanf(line, "MemAvailable: %d kB", &kibibytes) == 1) {
+            snapshot->available_kib = kibibytes;
+        } else if (sscanf(line, "MemFree: %d kB", &kibibytes) == 1) {
+            snapshot->free_kib = kibibytes;
+        } else if (sscanf(line, "Buffers: %d kB", &kibibytes) == 1) {
+            snapshot->buffers_kib = kibibytes;
+        } else if (sscanf(line, "Cached: %d kB", &kibibytes) == 1) {
+            snapshot->cached_kib = kibibytes;
+        }
+    }
+    fclose(memory);
+}
+
+static void linux_read_memory_snapshot(struct memory_snapshot *snapshot) {
+    /* Old kernels may omit MemAvailable or high-water RSS. Keep missing values explicit. */
+    *snapshot = (struct memory_snapshot){
+        .rss_kib = -1, .high_water_kib = -1, .total_kib = -1, .available_kib = -1,
+        .free_kib = -1, .buffers_kib = -1, .cached_kib = -1,
+    };
+    read_process_memory(snapshot);
+    read_system_memory(snapshot);
+    snapshot->sampled_nanoseconds = read_monotonic_ns_now();
+}
+
 static uint32_t count_watchdog_restart_lines(void) {
     FILE *log_file = fopen(PATH_FIIO_PROCESS_FAILED, "r");
     if (log_file == NULL) {
@@ -744,6 +795,7 @@ bool platform_linux_initialize(struct platform_linux_state *state,
     operations_out->display_finish_wake = linux_display_finish_wake;
     operations_out->ipc_send_player = linux_ipc_send_player;
     operations_out->probe_hardware_status = linux_probe_hardware_status;
+    operations_out->read_memory_snapshot = linux_read_memory_snapshot;
     operations_out->crash_count_read = linux_crash_count_read;
     operations_out->crash_count_write = linux_crash_count_write;
     operations_out->telemetry_write = linux_telemetry_write;

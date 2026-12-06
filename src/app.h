@@ -73,6 +73,34 @@ struct albums_frame_timing {
     bool transitioning;
 };
 
+struct seek_window_metrics {
+    uint64_t max_interval_nanoseconds;
+    uint64_t max_disk_nanoseconds;
+    uint32_t frames;
+    uint32_t buffered_frames;
+    uint32_t disk_attempts;
+    uint32_t disk_hits;
+    uint32_t prefetch_hits;
+};
+
+enum memory_observation_phase {
+    MEMORY_OBSERVATION_NONE = 0,
+    MEMORY_OBSERVATION_HOME,
+    MEMORY_OBSERVATION_FIRST_SEEK,
+    MEMORY_OBSERVATION_EXIT_ALBUMS,
+    MEMORY_OBSERVATION_NOW_PLAYING,
+    MEMORY_OBSERVATION_IDLE,
+    MEMORY_OBSERVATION_COUNT
+};
+
+struct memory_observation {
+    enum memory_observation_phase phase;
+    uint64_t requested_nanoseconds;
+    enum active_screen_id screen;
+    int32_t view;
+    uint32_t seek_buffer_kib;
+};
+
 struct app_runtime {
     const struct platform_operations *platform;
     enum ui_screen_state state;
@@ -139,6 +167,14 @@ struct app_runtime {
     uint32_t perf_window_slow_frames;
     uint64_t last_home_presentation_nanoseconds;
     struct albums_frame_timing longest_albums_frame;
+    struct seek_window_metrics seek_window;
+    struct memory_observation pending_memory[MEMORY_OBSERVATION_COUNT];
+    struct memory_observation requested_memory;
+    uint64_t memory_idle_since_nanoseconds;
+    enum active_screen_id memory_previous_screen;
+    int32_t memory_previous_view;
+    bool memory_home_observed;
+    bool memory_seek_observed;
     uint32_t perf_window_albums_prefetch_hits;
     uint32_t perf_window_albums_disk_hits;
     uint64_t last_albums_view_generation;

@@ -4,6 +4,7 @@
 #include "constants.h"
 #include "library_cover_cache.h"
 #include "library_db.h"
+#include "platform.h"
 
 #include <pthread.h>
 #include <stdbool.h>
@@ -71,6 +72,9 @@ struct now_playing_media {
     pthread_cond_t cond;
     bool worker_running;
     bool worker_stop;
+    memory_snapshot_reader read_memory_snapshot;
+    struct memory_snapshot memory_snapshot;
+    bool memory_snapshot_ready;
 
     bool has_pending_active;
     int64_t req_active_album_id;
@@ -94,6 +98,10 @@ void now_playing_media_request_active(struct now_playing_media *media, int64_t a
 void now_playing_media_request_peek(struct now_playing_media *media, int64_t album_id,
                                     uint64_t album_uid);
 void now_playing_media_clear(struct now_playing_media *media);
+bool now_playing_media_request_memory_snapshot(struct now_playing_media *media,
+                                               memory_snapshot_reader reader);
+bool now_playing_media_take_memory_snapshot(struct now_playing_media *media,
+                                            struct memory_snapshot *snapshot);
 
 const uint16_t *now_playing_media_get_active_cover(struct now_playing_media *media,
                                                    uint64_t album_uid,

@@ -1550,6 +1550,7 @@ static void test_albums_performance_logs_breakdown_of_longest_frame_interval(voi
 
     runtime.library.pointer_mode = LIB_PTR_ARC_SCROLL;
     runtime.library.view_stack[0].scroll_position = 1.25f;
+    runtime.library.seek_hud_alpha = 1.0f;
     fake.present_duration_ns = 25u * NANOSECONDS_PER_MILLISECOND;
     fake.now_ns += 20u * NANOSECONDS_PER_MILLISECOND;
     app_handle_tick(&runtime, fake.now_ns);
@@ -1570,10 +1571,14 @@ static void test_albums_performance_logs_breakdown_of_longest_frame_interval(voi
     TEST_ASSERT_TRUE(context != NULL);
     TEST_ASSERT_TRUE(strstr(context, "pointer=2 scroll_delta_milli=500") != NULL);
     TEST_ASSERT_TRUE(strstr(context, "disk_attempts=0 disk_hits=0 overlay_ms=0") != NULL);
+    const char *seek = strstr(albums, "PERF seek_window ");
+    TEST_ASSERT_TRUE(seek != NULL);
+    TEST_ASSERT_TRUE(strstr(seek, "frames=1 buffered=1 interval_max_ms=45 disk_max_ms=0") != NULL);
 
     fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
     app_handle_tick(&runtime, fake.now_ns);
     TEST_ASSERT_TRUE(strstr(albums + 1, "PERF albums ") == NULL);
+    TEST_ASSERT_TRUE(strstr(seek + 1, "PERF seek_window ") == NULL);
     app_destroy(&runtime);
 }
 
@@ -1793,6 +1798,77 @@ static void test_quick_seek_prefetch_survives_viewport_handoff(void) {
     assert_seek_jump_uses_predicted_covers(false, true);
 }
 
+static void fake_read_memory_snapshot(struct memory_snapshot *snapshot) {
+    *snapshot = (struct memory_snapshot){
+        .sampled_nanoseconds = NANOSECONDS_PER_SECOND,
+        .rss_kib = 14184,
+        .high_water_kib = 14312,
+        .total_kib = 60448,
+        .available_kib = -1,
+        .free_kib = 8124,
+        .buffers_kib = 192,
+        .cached_kib = 14384,
+    };
+}
+
+static bool wait_for_memory_observation(struct app_runtime *runtime,
+                                        struct fake_platform_context *fake,
+                                        const char *expected) {
+    const struct timespec wait = {.tv_nsec = NANOSECONDS_PER_MILLISECOND};
+    for (uint32_t attempt = 0u; attempt < 150u; attempt++) {
+        fake->now_ns += BOOT_FRAME_PERIOD_NS;
+        runtime->next_frame_ns = fake->now_ns;
+        runtime->last_home_tick_ns = fake->now_ns;
+        app_handle_tick(runtime, fake->now_ns);
+        if (strstr(runtime->logger.buffer, expected) != NULL ||
+            strstr(fake->log_output, expected) != NULL) {
+            return true;
+        }
+        nanosleep(&wait, NULL);
+    }
+    return false;
+}
+
+static void test_memory_observations_cover_quick_seek_lifetime(void) {
+    static struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    operations.read_memory_snapshot = fake_read_memory_snapshot;
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+
+    runtime.state = UI_STATE_HOME;
+    runtime.home.entry_progress = 1.0f;
+    bool sampled_home = wait_for_memory_observation(&runtime, &fake, "MEM phase=home");
+
+    runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
+    runtime.library.view_stack[0].kind = LIB_VIEW_ALBUMS;
+    runtime.library.seek_hud_alpha = 1.0f;
+    bool sampled_seek = wait_for_memory_observation(&runtime, &fake, "MEM phase=first_seek");
+
+    runtime.home.active_screen = ACTIVE_SCREEN_NOW_PLAYING_SHELL;
+    bool sampled_exit = wait_for_memory_observation(&runtime, &fake, "MEM phase=exit_albums");
+    bool sampled_now_playing = wait_for_memory_observation(&runtime, &fake, "MEM phase=now_playing");
+    fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+    bool sampled_idle = wait_for_memory_observation(&runtime, &fake, "MEM phase=idle");
+
+    const char *seek = strstr(fake.log_output, "MEM phase=first_seek");
+    if (seek == NULL) {
+        seek = strstr(runtime.logger.buffer, "MEM phase=first_seek");
+    }
+    bool retained_marker = seek != NULL && strstr(seek, "seek_buffer_kib=506") != NULL;
+    bool marked_unavailable = seek != NULL && strstr(seek, "available_kib=-1") != NULL;
+    app_destroy(&runtime);
+
+    TEST_ASSERT_TRUE(sampled_home);
+    TEST_ASSERT_TRUE(sampled_seek);
+    TEST_ASSERT_TRUE(sampled_exit);
+    TEST_ASSERT_TRUE(sampled_now_playing);
+    TEST_ASSERT_TRUE(sampled_idle);
+    TEST_ASSERT_TRUE(retained_marker);
+    TEST_ASSERT_TRUE(marked_unavailable);
+}
+
 void run_app_tests(void) {
     RUN_TEST(test_boot_frame_overrun_resumes_without_extra_sleep);
     printf("Suite: app\n");
@@ -1819,4 +1895,5 @@ void run_app_tests(void) {
     RUN_TEST(test_albums_performance_logs_breakdown_of_longest_frame_interval);
     RUN_TEST(test_quick_seek_frame_buffer_matches_direct_render);
     RUN_TEST(test_quick_seek_prefetch_survives_viewport_handoff);
+    RUN_TEST(test_memory_observations_cover_quick_seek_lifetime);
 }

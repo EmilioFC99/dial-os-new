@@ -25,6 +25,7 @@
 #endif
 
 #define THOUSANDTHS_PER_ALBUM 1000.0f
+#define BYTES_PER_KIBIBYTE 1024u
 #define SEEK_COVER_PREFETCH_ARC_FRACTION 0.65f
 
 static size_t append_literal(char *output_buffer, size_t buffer_capacity, size_t offset,
@@ -505,6 +506,133 @@ static void copy_quick_seek_frame(const struct framebuffer_surface *display_surf
     }
 }
 
+static void queue_memory_observation(struct app_runtime *runtime,
+                                     enum memory_observation_phase phase,
+                                     int32_t view, uint64_t now_nanoseconds) {
+    if (runtime->pending_memory[phase].phase != MEMORY_OBSERVATION_NONE) {
+        return;
+    }
+    runtime->pending_memory[phase] = (struct memory_observation){
+        .phase = phase,
+        .requested_nanoseconds = now_nanoseconds,
+        .screen = runtime->home.active_screen,
+        .view = view,
+        .seek_buffer_kib = runtime->quick_seek_frame_pixels != NULL
+                               ? SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(uint32_t) / BYTES_PER_KIBIBYTE
+                               : 0u,
+    };
+}
+
+static void poll_memory_observations(struct app_runtime *runtime, uint64_t now_nanoseconds) {
+    if (runtime->requested_memory.phase != MEMORY_OBSERVATION_NONE) {
+        struct memory_snapshot snapshot;
+        if (!now_playing_media_take_memory_snapshot(&runtime->now_playing_media, &snapshot)) {
+            return;
+        }
+        static const char *const PHASE_NAMES[MEMORY_OBSERVATION_COUNT] = {
+            [MEMORY_OBSERVATION_HOME] = "home",
+            [MEMORY_OBSERVATION_FIRST_SEEK] = "first_seek",
+            [MEMORY_OBSERVATION_EXIT_ALBUMS] = "exit_albums",
+            [MEMORY_OBSERVATION_NOW_PLAYING] = "now_playing",
+            [MEMORY_OBSERVATION_IDLE] = "idle",
+        };
+        const struct memory_observation *observation = &runtime->requested_memory;
+        logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_nanoseconds), "MEM",
+                        "phase=%s requested_ms=%llu sampled_ms=%llu screen=%d view=%d "
+                        "seek_buffer_kib=%u rss_kib=%d hwm_kib=%d total_kib=%d "
+                        "available_kib=%d free_kib=%d buffers_kib=%d cached_kib=%d",
+                        PHASE_NAMES[observation->phase],
+                        (unsigned long long)runtime_uptime_ms(runtime,
+                                                              observation->requested_nanoseconds),
+                        (unsigned long long)runtime_uptime_ms(runtime,
+                                                              snapshot.sampled_nanoseconds),
+                        (int)observation->screen, (int)observation->view,
+                        (unsigned)observation->seek_buffer_kib,
+                        (int)snapshot.rss_kib, (int)snapshot.high_water_kib,
+                        (int)snapshot.total_kib, (int)snapshot.available_kib,
+                        (int)snapshot.free_kib, (int)snapshot.buffers_kib,
+                        (int)snapshot.cached_kib);
+        runtime->requested_memory.phase = MEMORY_OBSERVATION_NONE;
+    }
+
+    for (uint32_t phase = MEMORY_OBSERVATION_HOME; phase < MEMORY_OBSERVATION_COUNT; phase++) {
+        struct memory_observation *observation = &runtime->pending_memory[phase];
+        if (observation->phase != MEMORY_OBSERVATION_NONE) {
+            if (now_playing_media_request_memory_snapshot(&runtime->now_playing_media,
+                                                           runtime->platform->read_memory_snapshot)) {
+                runtime->requested_memory = *observation;
+                observation->phase = MEMORY_OBSERVATION_NONE;
+            }
+            break;
+        }
+    }
+}
+
+static void observe_memory_after_frame(struct app_runtime *runtime, bool seek_buffered,
+                                       uint64_t now_nanoseconds) {
+    if (runtime->platform->read_memory_snapshot == NULL ||
+        !runtime->now_playing_media.worker_running) {
+        return;
+    }
+
+    enum active_screen_id screen = runtime->home.active_screen;
+    const struct library_view_frame *library_view = screen == ACTIVE_SCREEN_LIBRARY_SHELL
+        ? library_controller_current_view(&runtime->library) : NULL;
+    int32_t view = library_view != NULL ? (int32_t)library_view->kind : -1;
+
+    if (!runtime->memory_home_observed && screen == ACTIVE_SCREEN_HOME &&
+        runtime->home.entry_progress >= 1.0f) {
+        queue_memory_observation(runtime, MEMORY_OBSERVATION_HOME, view, now_nanoseconds);
+        runtime->memory_home_observed = true;
+    }
+    if (!runtime->memory_seek_observed && seek_buffered) {
+        queue_memory_observation(runtime, MEMORY_OBSERVATION_FIRST_SEEK, view, now_nanoseconds);
+        runtime->memory_seek_observed = true;
+    }
+    if (runtime->memory_previous_screen == ACTIVE_SCREEN_LIBRARY_SHELL &&
+        runtime->memory_previous_view == LIB_VIEW_ALBUMS &&
+        (screen != ACTIVE_SCREEN_LIBRARY_SHELL || view != LIB_VIEW_ALBUMS)) {
+        queue_memory_observation(runtime, MEMORY_OBSERVATION_EXIT_ALBUMS, view, now_nanoseconds);
+    }
+    if (runtime->memory_seek_observed && screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL &&
+        runtime->memory_previous_screen != screen) {
+        queue_memory_observation(runtime, MEMORY_OBSERVATION_NOW_PLAYING, view, now_nanoseconds);
+    }
+    if (runtime->memory_idle_since_nanoseconds == 0u ||
+        runtime->memory_previous_screen != screen || runtime->memory_previous_view != view ||
+        runtime->keyboard.active || seek_buffered ||
+        (screen == ACTIVE_SCREEN_HOME &&
+         (runtime->home.pointer_mode != HOME_POINTER_NONE ||
+          runtime->home.launch_progress != runtime->home.launch_target)) ||
+        (library_view != NULL && library_controller_is_settling(&runtime->library)) ||
+        (screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL && runtime->now_playing.pointer_active)) {
+        runtime->memory_idle_since_nanoseconds = now_nanoseconds;
+    } else if (elapsed_ms_since(now_nanoseconds, runtime->memory_idle_since_nanoseconds) >=
+               HOME_PERF_LOG_INTERVAL_MS) {
+        queue_memory_observation(runtime, MEMORY_OBSERVATION_IDLE, view, now_nanoseconds);
+        runtime->memory_idle_since_nanoseconds = now_nanoseconds;
+    }
+    runtime->memory_previous_screen = screen;
+    runtime->memory_previous_view = view;
+    poll_memory_observations(runtime, now_nanoseconds);
+}
+
+static void record_seek_frame(struct seek_window_metrics *window, bool buffered,
+                              uint64_t interval_nanoseconds,
+                              const struct library_cover_disk_timing *artwork_timing) {
+    window->frames++;
+    window->buffered_frames += buffered;
+    window->disk_attempts += artwork_timing->disk_attempts;
+    window->disk_hits += artwork_timing->disk_hits;
+    window->prefetch_hits += artwork_timing->prefetch_hits;
+    if (interval_nanoseconds > window->max_interval_nanoseconds) {
+        window->max_interval_nanoseconds = interval_nanoseconds;
+    }
+    if (artwork_timing->elapsed_nanoseconds > window->max_disk_nanoseconds) {
+        window->max_disk_nanoseconds = artwork_timing->elapsed_nanoseconds;
+    }
+}
+
 static void render_home_screen(struct app_runtime *runtime) {
     const struct platform_operations *platform = runtime->platform;
     uint64_t frame_start_nanoseconds = platform->monotonic_ns(platform->context);
@@ -517,6 +645,7 @@ static void render_home_screen(struct app_runtime *runtime) {
     uint64_t draw_start_nanoseconds = 0u;
     uint64_t seek_copy_nanoseconds = 0u;
     bool seek_buffered = false;
+    bool seek_overlay = false;
     struct library_cover_disk_timing artwork_timing = {
         .monotonic_ns = platform->monotonic_ns,
         .context = platform->context,
@@ -540,7 +669,8 @@ static void render_home_screen(struct app_runtime *runtime) {
             runtime->library_covers.disk_timing = &artwork_timing;
         }
         struct framebuffer_surface draw_surface = surface;
-        if (albums != NULL && runtime->library.seek_hud_alpha > 0.01f) {
+        seek_overlay = albums != NULL && runtime->library.seek_hud_alpha > 0.01f;
+        if (seek_overlay) {
             /* The full-screen dim reads every pixel. Compose in RAM so the mapped
              * framebuffer receives sequential writes without alpha readback. */
             draw_surface = quick_seek_draw_surface(runtime, &surface);
@@ -570,8 +700,13 @@ static void render_home_screen(struct app_runtime *runtime) {
     /* Consecutive presentations capture pacing, input, and work before rendering. */
     uint64_t previous_presentation = runtime->last_home_presentation_nanoseconds;
     runtime->last_home_presentation_nanoseconds = frame_end_nanoseconds;
-    if (albums != NULL && previous_presentation != 0u) {
-        uint64_t interval_nanoseconds = frame_end_nanoseconds - previous_presentation;
+    if (albums != NULL) {
+        uint64_t interval_nanoseconds =
+            previous_presentation != 0u ? frame_end_nanoseconds - previous_presentation : 0u;
+        if (seek_overlay || runtime->library.pointer_mode == LIB_PTR_LETTER_SEARCH) {
+            record_seek_frame(&runtime->seek_window, seek_buffered, interval_nanoseconds,
+                              &artwork_timing);
+        }
         if (interval_nanoseconds > runtime->longest_albums_frame.interval_nanoseconds) {
             const struct library_controller *library = &runtime->library;
             bool tracks_scroll_delta =
@@ -602,7 +737,7 @@ static void render_home_screen(struct app_runtime *runtime) {
                 .scroll_delta_milli = llroundf(scroll_delta * THOUSANDTHS_PER_ALBUM),
                 .tracks_scroll_delta = tracks_scroll_delta,
                 .sort_overlay = library->sort_wheel_progress > 0.01f,
-                .seek_overlay = library->seek_hud_alpha > 0.01f,
+                .seek_overlay = seek_overlay,
                 .seek_buffered = seek_buffered,
                 .quick_actions_overlay = library->quick_actions_progress > 0.01f,
                 .arc_overlay = library->arc_feedback_alpha > 0.01f &&
@@ -631,12 +766,29 @@ static void render_home_screen(struct app_runtime *runtime) {
     if (frame_milliseconds >= FRAME_SLOW_THRESHOLD_MS) {
         runtime->perf_window_slow_frames++;
     }
+    observe_memory_after_frame(runtime, seek_buffered, frame_end_nanoseconds);
     if (!prefetch_seek_album_covers(runtime, albums)) {
         if (DIALOS_ALBUMS_PREFETCH) {
             prefetch_albums_covers(runtime, albums);
         } else {
             library_cover_cache_prefetch(&runtime->library_covers, NULL, 0u);
         }
+    }
+}
+
+static void log_seek_window(struct app_runtime *runtime, uint64_t now_nanoseconds) {
+    const struct seek_window_metrics *seek = &runtime->seek_window;
+    if (seek->frames > 0u) {
+        logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_nanoseconds), "PERF",
+                        "seek_window frames=%u buffered=%u interval_max_ms=%llu disk_max_ms=%llu "
+                        "disk_attempts=%u disk_hits=%u prefetch=%u",
+                        (unsigned)seek->frames, (unsigned)seek->buffered_frames,
+                        (unsigned long long)(seek->max_interval_nanoseconds /
+                                             NANOSECONDS_PER_MILLISECOND),
+                        (unsigned long long)(seek->max_disk_nanoseconds /
+                                             NANOSECONDS_PER_MILLISECOND),
+                        (unsigned)seek->disk_attempts, (unsigned)seek->disk_hits,
+                        (unsigned)seek->prefetch_hits);
     }
 }
 
@@ -695,6 +847,7 @@ static void reset_perf_window(struct app_runtime *runtime, uint64_t now_nanoseco
     runtime->perf_window_max_cover_ms = 0u;
     runtime->perf_window_slow_frames = 0u;
     runtime->longest_albums_frame = (struct albums_frame_timing){0};
+    runtime->seek_window = (struct seek_window_metrics){0};
     runtime->perf_window_albums_prefetch_hits = 0u;
     runtime->perf_window_albums_disk_hits = 0u;
     runtime->library_covers.window_queued_disk_hits = 0u;
@@ -1674,6 +1827,7 @@ void app_handle_button_action(struct app_runtime *runtime, enum physical_button_
                 runtime->last_home_tick_ns = now_ns;
                 reset_perf_window(runtime, now_ns);
                 runtime->last_home_presentation_nanoseconds = 0u;
+                runtime->memory_idle_since_nanoseconds = 0u;
                 runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
                 set_ui_state(runtime, UI_STATE_HOME);
                 render_home_screen(runtime);
@@ -2381,6 +2535,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 (unsigned)runtime->home.telemetry.volume_percent,
                                 (unsigned)runtime->perf_window_keyboard_frames);
                 log_albums_frame_timing(runtime, now_ns);
+                log_seek_window(runtime, now_ns);
                 reset_perf_window(runtime, now_ns);
                 flush_runtime_logs(runtime, false);
             }

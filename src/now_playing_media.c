@@ -714,12 +714,24 @@ static void *media_worker_main(void *argument) {
     struct now_playing_media *media = (struct now_playing_media *)argument;
     for (;;) {
         pthread_mutex_lock(&media->mutex);
-        while (!media->worker_stop && !media->has_pending_active && !media->has_pending_peek) {
+        while (!media->worker_stop && !media->has_pending_active && !media->has_pending_peek &&
+               (media->read_memory_snapshot == NULL || media->memory_snapshot_ready)) {
             pthread_cond_wait(&media->cond, &media->mutex);
         }
         if (media->worker_stop) {
             pthread_mutex_unlock(&media->mutex);
             break;
+        }
+        if (!media->has_pending_active && !media->has_pending_peek) {
+            memory_snapshot_reader reader = media->read_memory_snapshot;
+            pthread_mutex_unlock(&media->mutex);
+            struct memory_snapshot snapshot;
+            reader(&snapshot);
+            pthread_mutex_lock(&media->mutex);
+            media->memory_snapshot = snapshot;
+            media->memory_snapshot_ready = true;
+            pthread_mutex_unlock(&media->mutex);
+            continue;
         }
         bool do_active = media->has_pending_active;
         int64_t album_id = do_active ? media->req_active_album_id : media->req_peek_album_id;
@@ -889,6 +901,35 @@ void now_playing_media_clear(struct now_playing_media *media) {
     media->active_lyrics_path[0] = '\0';
     memset(&media->active_lyrics, 0, sizeof(media->active_lyrics));
     pthread_mutex_unlock(&media->mutex);
+}
+
+bool now_playing_media_request_memory_snapshot(struct now_playing_media *media,
+                                               memory_snapshot_reader reader) {
+    if (!media->worker_running || pthread_mutex_trylock(&media->mutex) != 0) {
+        return false;
+    }
+    bool accepted = media->read_memory_snapshot == NULL;
+    if (accepted) {
+        media->read_memory_snapshot = reader;
+        pthread_cond_signal(&media->cond);
+    }
+    pthread_mutex_unlock(&media->mutex);
+    return accepted;
+}
+
+bool now_playing_media_take_memory_snapshot(struct now_playing_media *media,
+                                            struct memory_snapshot *snapshot) {
+    if (pthread_mutex_trylock(&media->mutex) != 0) {
+        return false;
+    }
+    bool ready = media->memory_snapshot_ready;
+    if (ready) {
+        *snapshot = media->memory_snapshot;
+        media->memory_snapshot_ready = false;
+        media->read_memory_snapshot = NULL;
+    }
+    pthread_mutex_unlock(&media->mutex);
+    return ready;
 }
 
 const uint16_t *now_playing_media_get_active_cover(struct now_playing_media *media,

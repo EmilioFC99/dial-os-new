@@ -26,6 +26,19 @@ struct telemetry_snapshot {
     uint32_t home_max_frame_ms;
 };
 
+struct memory_snapshot {
+    uint64_t sampled_nanoseconds;
+    int32_t rss_kib;
+    int32_t high_water_kib;
+    int32_t total_kib;
+    int32_t available_kib;
+    int32_t free_kib;
+    int32_t buffers_kib;
+    int32_t cached_kib;
+};
+
+typedef void (*memory_snapshot_reader)(struct memory_snapshot *snapshot);
+
 struct hardware_status {
     bool battery_valid;
     uint8_t battery_percent;
@@ -46,6 +59,7 @@ struct platform_operations {
     void (*display_finish_wake)(void *context, uint8_t restore_brightness);
     bool (*ipc_send_player)(void *context, const char *message, size_t length);
     void (*probe_hardware_status)(void *context, struct hardware_status *status_out);
+    memory_snapshot_reader read_memory_snapshot;
     uint32_t (*crash_count_read)(void *context);
     void (*crash_count_write)(void *context, uint32_t count);
     void (*telemetry_write)(void *context, const struct telemetry_snapshot *snapshot);
