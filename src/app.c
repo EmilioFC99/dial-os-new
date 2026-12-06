@@ -17,6 +17,14 @@
 #ifndef DIALOS_BUILD_REVISION
 #define DIALOS_BUILD_REVISION "unknown"
 #endif
+#ifndef DIALOS_ALBUMS_PREFETCH
+#define DIALOS_ALBUMS_PREFETCH 0
+#endif
+#if DIALOS_ALBUMS_PREFETCH != 0 && DIALOS_ALBUMS_PREFETCH != 1
+#error DIALOS_ALBUMS_PREFETCH must be 0 or 1
+#endif
+
+#define THOUSANDTHS_PER_ALBUM 1000.0f
 
 static size_t append_literal(char *output_buffer, size_t buffer_capacity, size_t offset,
                              const char *literal) {
@@ -444,6 +452,7 @@ static void render_home_screen(struct app_runtime *runtime) {
         if (albums != NULL) {
             runtime->library_covers.disk_timing = NULL;
             runtime->perf_window_albums_prefetch_hits += artwork_timing.prefetch_hits;
+            runtime->perf_window_albums_disk_hits += artwork_timing.disk_hits;
         }
     }
 
@@ -458,6 +467,13 @@ static void render_home_screen(struct app_runtime *runtime) {
     if (albums != NULL && previous_presentation != 0u) {
         uint64_t interval_nanoseconds = frame_end_nanoseconds - previous_presentation;
         if (interval_nanoseconds > runtime->longest_albums_frame.interval_nanoseconds) {
+            const struct library_controller *library = &runtime->library;
+            bool tracks_scroll_delta =
+                runtime->has_last_albums_scroll_position &&
+                runtime->last_albums_view_generation == library->viewport_generation;
+            float scroll_delta = tracks_scroll_delta
+                                     ? albums->scroll_position - runtime->last_albums_scroll_position
+                                     : 0.0f;
             runtime->longest_albums_frame = (struct albums_frame_timing){
                 .presented_nanoseconds = frame_end_nanoseconds,
                 .interval_nanoseconds = interval_nanoseconds,
@@ -469,8 +485,28 @@ static void render_home_screen(struct app_runtime *runtime) {
                 .cover_request_nanoseconds = artwork_timing.request_nanoseconds,
                 .crate_nanoseconds = artwork_timing.crate_nanoseconds,
                 .prefetch_hits = artwork_timing.prefetch_hits,
+                .overlay_nanoseconds = artwork_timing.overlay_nanoseconds,
+                .disk_attempts = artwork_timing.disk_attempts,
+                .disk_hits = artwork_timing.disk_hits,
+                .pointer_mode = library->pointer_mode,
+                .bloom_direction = library->bloom_progress < 1.0f
+                                       ? library->bloom_direction
+                                       : LIB_BLOOM_NONE,
+                .scroll_delta_milli = llroundf(scroll_delta * THOUSANDTHS_PER_ALBUM),
+                .tracks_scroll_delta = tracks_scroll_delta,
+                .sort_overlay = library->sort_wheel_progress > 0.01f,
+                .seek_overlay = library->seek_hud_alpha > 0.01f,
+                .quick_actions_overlay = library->quick_actions_progress > 0.01f,
+                .arc_overlay = library->arc_feedback_alpha > 0.01f &&
+                               library->seek_hud_alpha <= 0.01f,
+                .transitioning = library->transition_progress < 1.0f,
             };
         }
+    }
+    runtime->has_last_albums_scroll_position = albums != NULL;
+    if (albums != NULL) {
+        runtime->last_albums_scroll_position = albums->scroll_position;
+        runtime->last_albums_view_generation = runtime->library.viewport_generation;
     }
 
     uint32_t frame_milliseconds =
@@ -487,7 +523,9 @@ static void render_home_screen(struct app_runtime *runtime) {
     if (frame_milliseconds >= FRAME_SLOW_THRESHOLD_MS) {
         runtime->perf_window_slow_frames++;
     }
-    prefetch_albums_covers(runtime, albums);
+    if (DIALOS_ALBUMS_PREFETCH) {
+        prefetch_albums_covers(runtime, albums);
+    }
 }
 
 static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_nanoseconds) {
@@ -510,6 +548,21 @@ static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_na
                     (unsigned long long)(timing->crate_nanoseconds / NANOSECONDS_PER_MILLISECOND),
                     (unsigned)timing->prefetch_hits,
                     (unsigned)runtime->perf_window_albums_prefetch_hits);
+    logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_nanoseconds), "PERF",
+                    "albums_context frame_at_ms=%llu pointer=%u scroll_delta_milli=%lld "
+                    "scroll_valid=%u disk_attempts=%u disk_hits=%u overlay_ms=%llu "
+                    "bloom=%u transition=%u sort=%u seek=%u quick=%u arc=%u "
+                    "albums_disk_window=%u queued_disk_window=%u",
+                    (unsigned long long)runtime_uptime_ms(runtime, timing->presented_nanoseconds),
+                    (unsigned)timing->pointer_mode, (long long)timing->scroll_delta_milli,
+                    (unsigned)timing->tracks_scroll_delta, (unsigned)timing->disk_attempts,
+                    (unsigned)timing->disk_hits,
+                    (unsigned long long)(timing->overlay_nanoseconds / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned)timing->bloom_direction, (unsigned)timing->transitioning,
+                    (unsigned)timing->sort_overlay, (unsigned)timing->seek_overlay,
+                    (unsigned)timing->quick_actions_overlay, (unsigned)timing->arc_overlay,
+                    (unsigned)runtime->perf_window_albums_disk_hits,
+                    (unsigned)runtime->library_covers.window_queued_disk_hits);
 }
 
 static void reset_perf_window(struct app_runtime *runtime, uint64_t now_nanoseconds) {
@@ -523,6 +576,8 @@ static void reset_perf_window(struct app_runtime *runtime, uint64_t now_nanoseco
     runtime->perf_window_slow_frames = 0u;
     runtime->longest_albums_frame = (struct albums_frame_timing){0};
     runtime->perf_window_albums_prefetch_hits = 0u;
+    runtime->perf_window_albums_disk_hits = 0u;
+    runtime->library_covers.window_queued_disk_hits = 0u;
 }
 
 static void build_telemetry_snapshot(const struct app_runtime *runtime, bool is_shutdown_update,
@@ -1234,9 +1289,10 @@ void app_initialize(struct app_runtime *runtime, const struct platform_operation
         platform->crash_count_read != NULL ? platform->crash_count_read(platform->context) : 0u;
 
     logger_log_line(&runtime->logger, 0ull, "BOOT",
-                    "start appearance=%s crash_count=%u revision=%s",
+                    "start appearance=%s crash_count=%u revision=%s albums_prefetch=%u",
                     runtime->appearance_mode == APPEARANCE_MODE_LIGHT ? "light" : "dark",
-                    (unsigned)runtime->initial_crash_count, DIALOS_BUILD_REVISION);
+                    (unsigned)runtime->initial_crash_count, DIALOS_BUILD_REVISION,
+                    (unsigned)DIALOS_ALBUMS_PREFETCH);
 
     if (crash_should_enter_screen(runtime->initial_crash_count)) {
         set_ui_state(runtime, UI_STATE_CRASH_SCREEN);

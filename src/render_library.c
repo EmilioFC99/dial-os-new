@@ -1897,6 +1897,29 @@ void render_library_hub_transition_layer(const struct framebuffer_surface *surfa
     }
 }
 
+static void draw_library_frame_overlays(const struct framebuffer_surface *surface,
+                                         const struct library_controller *controller,
+                                         const struct appearance_palette *palette,
+                                         bool is_dark, float back_swipe_progress) {
+    struct library_cover_disk_timing *timing =
+        controller->cover_cache != NULL ? controller->cover_cache->disk_timing : NULL;
+    uint64_t overlay_start_nanoseconds =
+        timing != NULL ? timing->monotonic_ns(timing->context) : 0u;
+    draw_overlays(surface, controller, palette, is_dark);
+
+    float swipe_progress = fmaxf(controller->back_swipe_progress, back_swipe_progress);
+    if (swipe_progress > 0.02f) {
+        float half_span = 0.34f * swipe_progress;
+        render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 168.0f, 4.0f,
+                           HALF_CIRCLE_RADIANS - half_span, HALF_CIRCLE_RADIANS + half_span,
+                           palette->signal_highlight, swipe_progress * 0.9f);
+    }
+    if (timing != NULL) {
+        timing->overlay_nanoseconds +=
+            timing->monotonic_ns(timing->context) - overlay_start_nanoseconds;
+    }
+}
+
 void render_draw_library_frame(const struct framebuffer_surface *surface,
                                const struct library_controller *controller,
                                enum appearance_mode appearance_mode, float back_swipe_progress) {
@@ -2066,13 +2089,5 @@ void render_draw_library_frame(const struct framebuffer_surface *surface,
         }
     }
 
-    draw_overlays(surface, controller, palette, is_dark);
-
-    float swipe_p = fmaxf(controller->back_swipe_progress, back_swipe_progress);
-    if (swipe_p > 0.02f) {
-        float half_span = 0.34f * swipe_p;
-        render_draw_arc_aa(surface, (float)SCREEN_CENTER_X, (float)SCREEN_CENTER_Y, 168.0f, 4.0f,
-                           HALF_CIRCLE_RADIANS - half_span, HALF_CIRCLE_RADIANS + half_span,
-                           palette->signal_highlight, swipe_p * 0.9f);
-    }
+    draw_library_frame_overlays(surface, controller, palette, is_dark, back_swipe_progress);
 }

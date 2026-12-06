@@ -126,6 +126,7 @@ void library_cover_cache_clear(struct library_cover_cache *cache) {
     atomic_store(&cache->precache_fail_log_count, 0u);
     cache->window_ram_hits = 0u;
     cache->window_disk_hits = 0u;
+    cache->window_queued_disk_hits = 0u;
     cache->window_decodes = 0u;
     cache->window_max_op_ms = 0u;
 }
@@ -488,6 +489,8 @@ const uint16_t *library_cover_cache_lookup_or_load_disk(struct library_cover_cac
     if (timing != NULL) {
         timing->elapsed_nanoseconds +=
             timing->monotonic_ns(timing->context) - disk_start_nanoseconds;
+        timing->disk_attempts++;
+        timing->disk_hits += disk_hit != NULL;
     }
     if (disk_hit != NULL) {
         cache->window_disk_hits++;
@@ -738,6 +741,7 @@ bool library_cover_cache_step(struct library_cover_cache *cache, bool allow_heav
             }
             cache->pending_count--;
             cache->window_disk_hits++;
+            cache->window_queued_disk_hits++;
             return true;
         }
     }

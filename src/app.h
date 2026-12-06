@@ -56,7 +56,19 @@ struct albums_frame_timing {
     uint64_t present_nanoseconds;
     uint64_t cover_request_nanoseconds;
     uint64_t crate_nanoseconds;
+    uint64_t overlay_nanoseconds;
     uint32_t prefetch_hits;
+    uint32_t disk_attempts;
+    uint32_t disk_hits;
+    enum library_pointer_mode pointer_mode;
+    enum library_bloom_direction bloom_direction;
+    int64_t scroll_delta_milli;
+    bool tracks_scroll_delta;
+    bool sort_overlay;
+    bool seek_overlay;
+    bool quick_actions_overlay;
+    bool arc_overlay;
+    bool transitioning;
 };
 
 struct app_runtime {
@@ -126,6 +138,10 @@ struct app_runtime {
     uint64_t last_home_presentation_nanoseconds;
     struct albums_frame_timing longest_albums_frame;
     uint32_t perf_window_albums_prefetch_hits;
+    uint32_t perf_window_albums_disk_hits;
+    uint64_t last_albums_view_generation;
+    float last_albums_scroll_position;
+    bool has_last_albums_scroll_position;
     float albums_prefetch_scroll_position;
     bool albums_prefetch_backwards;
     uint64_t last_slow_frame_log_ns;

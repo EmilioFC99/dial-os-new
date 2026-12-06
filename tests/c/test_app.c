@@ -1534,11 +1534,17 @@ static void test_albums_performance_logs_breakdown_of_longest_frame_interval(voi
     advance_runtime_ticks(&runtime, &fake, 1100u);
     runtime.home.active_screen = ACTIVE_SCREEN_LIBRARY_SHELL;
     runtime.library.view_stack[0].kind = LIB_VIEW_ALBUMS;
+    runtime.library.pointer_mode = LIB_PTR_CRATE;
+    fake.now_ns += BOOT_FRAME_PERIOD_NS;
+    app_handle_tick(&runtime, fake.now_ns);
+    runtime.library.view_stack[0].scroll_position = 0.5f;
 
     fake.present_duration_ns = 2u * NANOSECONDS_PER_MILLISECOND;
     fake.now_ns += 128u * NANOSECONDS_PER_MILLISECOND;
     app_handle_tick(&runtime, fake.now_ns);
 
+    runtime.library.pointer_mode = LIB_PTR_ARC_SCROLL;
+    runtime.library.view_stack[0].scroll_position = 1.25f;
     fake.present_duration_ns = 25u * NANOSECONDS_PER_MILLISECOND;
     fake.now_ns += 20u * NANOSECONDS_PER_MILLISECOND;
     app_handle_tick(&runtime, fake.now_ns);
@@ -1554,6 +1560,11 @@ static void test_albums_performance_logs_breakdown_of_longest_frame_interval(voi
     TEST_ASSERT_TRUE(strstr(albums, "artwork_disk_ms=0 draw_ms=0 present_ms=2") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "keyboard_frames=1") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, " revision=") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, " albums_prefetch=") != NULL);
+    const char *context = strstr(albums, "PERF albums_context ");
+    TEST_ASSERT_TRUE(context != NULL);
+    TEST_ASSERT_TRUE(strstr(context, "pointer=2 scroll_delta_milli=500") != NULL);
+    TEST_ASSERT_TRUE(strstr(context, "disk_attempts=0 disk_hits=0 overlay_ms=0") != NULL);
 
     fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
     app_handle_tick(&runtime, fake.now_ns);

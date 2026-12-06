@@ -59,7 +59,10 @@ struct library_cover_disk_timing {
     uint64_t elapsed_nanoseconds;
     uint64_t request_nanoseconds;
     uint64_t crate_nanoseconds;
+    uint64_t overlay_nanoseconds;
     uint32_t prefetch_hits;
+    uint32_t disk_attempts;
+    uint32_t disk_hits;
 };
 
 struct library_cover_prefetch;
@@ -111,6 +114,7 @@ struct library_cover_cache {
 
     uint32_t window_ram_hits;
     uint32_t window_disk_hits;
+    uint32_t window_queued_disk_hits;
     uint32_t window_decodes;
     uint32_t window_max_op_ms;
 };

@@ -383,8 +383,11 @@ static void test_cover_lookup_times_disk_attempts_only(void) {
 
     bool invalid_missed = library_cover_cache_lookup_or_load_disk(&cache, 0u) == NULL;
     uint64_t invalid_elapsed = timing.elapsed_nanoseconds;
+    uint32_t invalid_attempts = timing.disk_attempts;
     bool disk_missed = library_cover_cache_lookup_or_load_disk(&cache, album_id) == NULL;
     uint64_t miss_elapsed = timing.elapsed_nanoseconds;
+    uint32_t miss_attempts = timing.disk_attempts;
+    uint32_t miss_hits = timing.disk_hits;
 
     uint16_t cover_pixels[LIBRARY_COVER_PIXEL_COUNT] = {0};
     FILE *cover = fopen(cover_path, "wb");
@@ -405,13 +408,18 @@ static void test_cover_lookup_times_disk_attempts_only(void) {
 
     TEST_ASSERT_TRUE(invalid_missed);
     TEST_ASSERT_EQ_U64(0, invalid_elapsed);
+    TEST_ASSERT_EQ_U32(0u, invalid_attempts);
     TEST_ASSERT_TRUE(disk_missed);
     TEST_ASSERT_EQ_U64(NANOSECONDS_PER_MILLISECOND, miss_elapsed);
+    TEST_ASSERT_EQ_U32(1u, miss_attempts);
+    TEST_ASSERT_EQ_U32(0u, miss_hits);
     TEST_ASSERT_EQ_U32(LIBRARY_COVER_PIXEL_COUNT, pixels_written);
     TEST_ASSERT_TRUE(disk_hit);
     TEST_ASSERT_EQ_U64(2u * NANOSECONDS_PER_MILLISECOND, disk_hit_elapsed);
     TEST_ASSERT_TRUE(ram_hit);
     TEST_ASSERT_EQ_U64(disk_hit_elapsed, ram_hit_elapsed);
+    TEST_ASSERT_EQ_U32(2u, timing.disk_attempts);
+    TEST_ASSERT_EQ_U32(1u, timing.disk_hits);
 }
 
 void run_library_cover_cache_tests(void) {
