@@ -218,10 +218,10 @@ static void parse_aa24_json_payload(const char *payload, size_t payload_length,
     snapshot->volume_level = has_volume
                                  ? clamp_u32_to_u8(parsed_volume, 0u, snapshot->max_volume)
                                  : clamp_u32_to_u8(VOLUME_DEFAULT, 0u, snapshot->max_volume);
-    snapshot->brightness =
-        has_brightness
-            ? clamp_u32_to_u8(parsed_brightness, BRIGHTNESS_VISIBLE_FLOOR, BRIGHTNESS_MAX_DEFAULT)
-            : BRIGHTNESS_BOOT_DEFAULT;
+    snapshot->brightness = has_brightness
+                               ? clamp_u32_to_u8(parsed_brightness, 0u, BRIGHTNESS_MAX_DEFAULT)
+                               : 0u;
+    snapshot->has_brightness = has_brightness;
 }
 
 static bool parse_json_uint32_token(const char *text, size_t length, size_t value_start,
@@ -799,11 +799,13 @@ size_t protocol_format_seek_ms(uint32_t target_ms, char *output_buffer, size_t b
     return IPC_SEEK_COMMAND_BYTES;
 }
 
-size_t protocol_format_set_play_mode(uint8_t play_mode, char *output_buffer, size_t buffer_capacity) {
+size_t protocol_format_set_brightness(uint8_t brightness_level, char *output_buffer,
+                                       size_t buffer_capacity) {
     if (output_buffer == NULL || buffer_capacity < IPC_COMMAND_BUFFER_BYTES) {
         return 0u;
     }
-    int written = snprintf(output_buffer, buffer_capacity, "0654000C%04X", (unsigned)play_mode);
+    int written = snprintf(output_buffer, buffer_capacity, "0654000C%04X",
+                           (unsigned)brightness_level);
     if (written != (int)IPC_ENVELOPE_HEADER_BYTES) {
         return 0u;
     }

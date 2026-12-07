@@ -1,6 +1,8 @@
 #include "app.h"
+#include "crash_context.h"
 
 #include "constants.h"
+#include "backlight_reader.h"
 #include "render_home.h"
 #include "render_keyboard.h"
 #include "render_now_playing.h"
@@ -132,6 +134,12 @@ size_t crash_format_record(const struct crash_record *record,
     offset = append_decimal_i32(output_buffer, buffer_capacity, offset, record->ui_state);
     offset = append_literal(output_buffer, buffer_capacity, offset, "\ncrash_count=");
     offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->crash_count);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "\noperation_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->operation_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "\nquery_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->query_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "\nthread_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->thread_id);
     offset = append_literal(output_buffer, buffer_capacity, offset, "\n");
     return offset;
 }
@@ -283,6 +291,12 @@ size_t crash_format_log_line(const struct crash_record *record,
     offset = append_decimal_i32(output_buffer, buffer_capacity, offset, record->ui_state);
     offset = append_literal(output_buffer, buffer_capacity, offset, " crash_count=");
     offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->crash_count);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " operation_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->operation_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " query_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->query_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " thread_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->thread_id);
     offset = append_literal(output_buffer, buffer_capacity, offset, "\n");
     return offset;
 }
@@ -351,6 +365,28 @@ static void flush_runtime_logs(struct app_runtime *runtime, bool sync_to_disk) {
 
 static uint64_t runtime_uptime_ms(const struct app_runtime *runtime, uint64_t now_ns) {
     return elapsed_ms_since(now_ns, runtime->startup_ns);
+}
+
+static void log_backlight_sample(struct app_runtime *runtime, const char *event_name) {
+    if (runtime->backlight_trace_finished ||
+        runtime->platform->display_read_backlight == NULL) {
+        return;
+    }
+    struct backlight_sample sample;
+    runtime->platform->display_read_backlight(runtime->platform->context,
+                                              runtime->requested_brightness, &sample);
+    uint64_t sample_time_ns = runtime->platform->monotonic_ns(runtime->platform->context);
+    logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, sample_time_ns), "BACKLIGHT",
+                    "%s requested=%u restore_target=%u configured_available=%u configured=%u "
+                    "driver_available=%u driver=%u stock_available=%u stock_setting=%u",
+                    event_name, (unsigned)runtime->requested_brightness,
+                    (unsigned)runtime->awake_brightness,
+                    sample.configured_level.available ? 1u : 0u,
+                    (unsigned)sample.configured_level.raw_pwm_level,
+                    sample.driver_level.available ? 1u : 0u,
+                    (unsigned)sample.driver_level.raw_pwm_level,
+                    runtime->stock_brightness_reported_available ? 1u : 0u,
+                    (unsigned)runtime->stock_brightness_reported);
 }
 
 static void sync_home_telemetry(struct app_runtime *runtime) {
@@ -505,12 +541,12 @@ static void copy_quick_seek_frame(const struct framebuffer_surface *display_surf
     }
 }
 
-static void render_home_screen(struct app_runtime *runtime) {
+static bool render_home_screen(struct app_runtime *runtime) {
     const struct platform_operations *platform = runtime->platform;
     uint64_t frame_start_nanoseconds = platform->monotonic_ns(platform->context);
     struct framebuffer_surface surface;
     if (!platform->display_acquire_surface(platform->context, &surface)) {
-        return;
+        return false;
     }
 
     const struct library_view_frame *albums = NULL;
@@ -564,8 +600,18 @@ static void render_home_screen(struct app_runtime *runtime) {
 
     uint64_t present_start_nanoseconds =
         albums != NULL ? platform->monotonic_ns(platform->context) : 0u;
-    platform->display_present_surface(platform->context);
+    if (!platform->display_present_surface(platform->context)) {
+        return false;
+    }
     uint64_t frame_end_nanoseconds = platform->monotonic_ns(platform->context);
+    if (!runtime->home_first_presentation_logged) {
+        runtime->home_first_presentation_logged = true;
+        log_backlight_sample(runtime, "home_first_presented");
+    }
+    if (runtime->backlight_wake_presentation_pending) {
+        runtime->backlight_wake_presentation_pending = false;
+        log_backlight_sample(runtime, "wake_home_presented");
+    }
 
     /* Consecutive presentations capture pacing, input, and work before rendering. */
     uint64_t previous_presentation = runtime->last_home_presentation_nanoseconds;
@@ -638,6 +684,8 @@ static void render_home_screen(struct app_runtime *runtime) {
             library_cover_cache_prefetch(&runtime->library_covers, NULL, 0u);
         }
     }
+
+    return true;
 }
 
 static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_nanoseconds) {
@@ -924,6 +972,7 @@ static void maybe_restore_playback_state(struct app_runtime *runtime, uint64_t n
                                          runtime->playback.active_track.album_uid,
                                          runtime->playback.active_track.path);
     }
+    log_backlight_sample(runtime, "playback_restored");
     logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "BOOT",
                     "restore vol=%u shuf=%u rep=%u track=%u album=%lld elapsed=%u",
                     (unsigned)runtime->volume_level, runtime->playback.shuffle_enabled ? 1u : 0u,
@@ -1093,6 +1142,49 @@ static void handle_now_playing_action(struct app_runtime *runtime,
     }
 }
 
+static void attempt_send_brightness_correction(struct app_runtime *runtime, uint64_t now_ns) {
+    if (!runtime->pending_brightness_correction || !runtime->boot_player_configured ||
+        runtime->state == UI_STATE_LOCKED || runtime->state == UI_STATE_SHUTTING_DOWN ||
+        now_ns < runtime->next_brightness_retry_ns || runtime->platform->ipc_send_player == NULL) {
+        return;
+    }
+
+    char command[IPC_COMMAND_BUFFER_BYTES];
+    size_t command_length = protocol_format_set_brightness(runtime->awake_brightness, command,
+                                                           sizeof(command));
+    if (command_length == 0u) {
+        runtime->pending_brightness_correction = false;
+        return;
+    }
+
+    runtime->brightness_correction_attempts++;
+    bool sent = runtime->platform->ipc_send_player(runtime->platform->context, command,
+                                                   command_length);
+    logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "IPC",
+                    "tx 0654 level=%u ok=%u attempt=%u",
+                    (unsigned)runtime->awake_brightness, sent ? 1u : 0u,
+                    (unsigned)runtime->brightness_correction_attempts);
+    if (sent || runtime->brightness_correction_attempts >= IPC_DISABLE_IDLE_MAX_RETRIES) {
+        runtime->pending_brightness_correction = false;
+        return;
+    }
+    runtime->next_brightness_retry_ns =
+        now_ns + (uint64_t)IPC_RETRY_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+}
+
+static void record_stock_brightness(struct app_runtime *runtime, uint8_t reported_brightness,
+                                    bool reported_available, uint64_t now_ns) {
+    runtime->stock_brightness_reported = reported_brightness;
+    runtime->stock_brightness_reported_available = reported_available;
+    runtime->pending_brightness_correction =
+        !reported_available || reported_brightness != runtime->awake_brightness;
+    runtime->brightness_correction_attempts = 0u;
+    runtime->next_brightness_retry_ns = now_ns;
+    if (runtime->pending_brightness_correction) {
+        attempt_send_brightness_correction(runtime, now_ns);
+    }
+}
+
 static void attempt_send_disable_idle_poweroff(struct app_runtime *runtime, uint64_t now_ns) {
     char command[IPC_COMMAND_BUFFER_BYTES];
     size_t length = protocol_format_disable_idle_poweroff(command, sizeof(command));
@@ -1119,6 +1211,7 @@ static void attempt_send_disable_idle_poweroff(struct app_runtime *runtime, uint
             }
             maybe_restore_playback_state(runtime, now_ns);
         }
+        attempt_send_brightness_correction(runtime, now_ns);
         return;
     }
 
@@ -1164,13 +1257,14 @@ static void handle_aa24_during_boot(struct app_runtime *runtime,
 
     runtime->volume_level = boot_config->volume_level;
     runtime->max_volume = MAX_VOLUME_DEFAULT;
-    runtime->saved_brightness = boot_config->brightness;
+    record_stock_brightness(runtime, boot_config->brightness, boot_config->has_brightness,
+                            now_ns);
     if (runtime->volume_level > runtime->max_volume) {
         runtime->volume_level = runtime->max_volume;
     }
     runtime->now_playing.volume_level = runtime->volume_level;
 
-    runtime->platform->display_set_brightness(runtime->platform->context, runtime->saved_brightness);
+    log_backlight_sample(runtime, "aa24_received");
 
     runtime->pending_disable_idle_poweroff = true;
     runtime->disable_idle_poweroff_attempts = 0u;
@@ -1385,7 +1479,10 @@ void app_initialize(struct app_runtime *runtime, const struct platform_operation
     }
     runtime->volume_level = VOLUME_DEFAULT;
     runtime->max_volume = MAX_VOLUME_DEFAULT;
-    runtime->saved_brightness = BRIGHTNESS_BOOT_DEFAULT;
+    runtime->awake_brightness = platform->display_awake_brightness != NULL
+                                    ? platform->display_awake_brightness(platform->context)
+                                    : backlight_effective_level(1u, BRIGHTNESS_MAX_DEFAULT);
+    runtime->requested_brightness = runtime->awake_brightness;
     runtime->startup_ns = platform->monotonic_ns(platform->context);
     runtime->last_boot_tick_ns = runtime->startup_ns;
     logger_initialize(&runtime->logger);
@@ -1426,7 +1523,8 @@ void app_initialize(struct app_runtime *runtime, const struct platform_operation
                                     runtime->appearance_mode);
             platform->display_present_surface(platform->context);
         }
-        platform->display_set_brightness(platform->context, BRIGHTNESS_BOOT_DEFAULT);
+        runtime->requested_brightness = runtime->awake_brightness;
+        platform->display_set_brightness(platform->context, runtime->requested_brightness);
 
         char command[IPC_COMMAND_BUFFER_BYTES];
         size_t length = protocol_format_disable_idle_poweroff(command, sizeof(command));
@@ -1437,9 +1535,12 @@ void app_initialize(struct app_runtime *runtime, const struct platform_operation
     }
 
     set_ui_state(runtime, UI_STATE_BOOT_ANIMATION);
+    runtime->requested_brightness = runtime->awake_brightness;
     uint64_t frame_start_ns = platform->monotonic_ns(platform->context);
     render_boot_snapshot_frame(runtime);
-    platform->display_set_brightness(platform->context, BRIGHTNESS_BOOT_DEFAULT);
+    log_backlight_sample(runtime, "takeover_before_brightness");
+    platform->display_set_brightness(platform->context, runtime->requested_brightness);
+    log_backlight_sample(runtime, "takeover_after_brightness");
 
     uint64_t frame_end_ns = platform->monotonic_ns(platform->context);
     runtime->takeover_ms = elapsed_ms_since(frame_end_ns, runtime->startup_ns);
@@ -1469,11 +1570,11 @@ void app_handle_ipc_message(struct app_runtime *runtime, const struct inbound_ip
                 handle_aa24_during_boot(runtime, &message->boot_config, now_ns);
                 sync_home_telemetry(runtime);
             } else if (runtime->state == UI_STATE_HOME || runtime->state == UI_STATE_LOCKED) {
-                runtime->saved_brightness = message->boot_config.brightness;
-                if (runtime->state == UI_STATE_HOME) {
-                    runtime->platform->display_set_brightness(runtime->platform->context,
-                                                              runtime->saved_brightness);
-                }
+                record_stock_brightness(runtime, message->boot_config.brightness,
+                                        message->boot_config.has_brightness, now_ns);
+                log_backlight_sample(runtime, runtime->state == UI_STATE_HOME
+                                                      ? "aa24_home_ignored"
+                                                      : "aa24_locked_ignored");
             }
             break;
 
@@ -1485,6 +1586,7 @@ void app_handle_ipc_message(struct app_runtime *runtime, const struct inbound_ip
                 runtime->disable_idle_poweroff_attempts = 0u;
                 attempt_send_disable_idle_poweroff(runtime, now_ns);
             }
+            attempt_send_brightness_correction(runtime, now_ns);
             break;
 
         case IPC_INBOUND_SDCARD_EVENT:
@@ -1661,12 +1763,17 @@ void app_handle_button_action(struct app_runtime *runtime, enum physical_button_
                 logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "POWER",
                                 "lock");
                 flush_runtime_logs(runtime, true);
+                log_backlight_sample(runtime, "before_sleep");
                 set_ui_state(runtime, UI_STATE_LOCKED);
                 runtime->platform->display_enter_sleep(runtime->platform->context);
+                runtime->requested_brightness = 0u;
+                log_backlight_sample(runtime, "after_sleep");
             } else {
                 logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "POWER",
                                 "wake");
+                log_backlight_sample(runtime, "before_lcd_wake");
                 runtime->platform->display_begin_wake(runtime->platform->context);
+                log_backlight_sample(runtime, "after_lcd_wake");
                 runtime->platform->probe_hardware_status(runtime->platform->context,
                                                          &runtime->hardware);
                 sync_home_telemetry(runtime);
@@ -1676,9 +1783,18 @@ void app_handle_button_action(struct app_runtime *runtime, enum physical_button_
                 runtime->last_home_presentation_nanoseconds = 0u;
                 runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
                 set_ui_state(runtime, UI_STATE_HOME);
-                render_home_screen(runtime);
+                runtime->backlight_wake_presentation_pending = true;
+                (void)render_home_screen(runtime);
+                log_backlight_sample(runtime, "before_brightness_restore");
                 runtime->platform->display_finish_wake(runtime->platform->context,
-                                                       runtime->saved_brightness);
+                                                       runtime->awake_brightness);
+                runtime->requested_brightness = runtime->awake_brightness;
+                log_backlight_sample(runtime, "after_brightness_restore");
+                uint64_t wake_completed_ns =
+                    runtime->platform->monotonic_ns(runtime->platform->context);
+                runtime->next_brightness_retry_ns = wake_completed_ns;
+                attempt_send_brightness_correction(runtime, wake_completed_ns);
+                runtime->backlight_wake_settled_pending = true;
             }
             return;
         }
@@ -1938,6 +2054,10 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
     if (runtime->pending_disable_idle_poweroff && now_ns >= runtime->next_ipc_retry_ns) {
         attempt_send_disable_idle_poweroff(runtime, now_ns);
     }
+    if (runtime->pending_brightness_correction && runtime->boot_player_configured &&
+        runtime->state != UI_STATE_LOCKED && now_ns >= runtime->next_brightness_retry_ns) {
+        attempt_send_brightness_correction(runtime, now_ns);
+    }
 
     if (runtime->state == UI_STATE_BOOT_ANIMATION || runtime->state == UI_STATE_WARNING) {
         uint64_t warning_deadline =
@@ -2112,6 +2232,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 (unsigned)runtime->animation_frames,
                                 (unsigned)runtime->max_frame_ms);
                 runtime->last_logged_boot_phase = runtime->boot.phase;
+                log_backlight_sample(runtime, "boot_phase");
             }
 
             if (runtime->boot.phase == BOOT_PHASE_COMPLETED) {
@@ -2291,7 +2412,13 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                 runtime->library.vinyl_rotation_radians = runtime->home.vinyl_rotation_radians;
             }
             uint64_t render_t0 = runtime->platform->monotonic_ns(runtime->platform->context);
-            render_home_screen(runtime);
+            bool home_frame_presented = render_home_screen(runtime);
+            if (runtime->backlight_wake_settled_pending && home_frame_presented &&
+                runtime->home.entry_progress >= 1.0f) {
+                runtime->backlight_wake_settled_pending = false;
+                log_backlight_sample(runtime, "wake_home_settled_after_restore");
+                runtime->backlight_trace_finished = true;
+            }
             uint64_t tick_end_ns = runtime->platform->monotonic_ns(runtime->platform->context);
             uint32_t render_ms = (uint32_t)elapsed_ms_since(tick_end_ns, render_t0);
             uint32_t tick_ms = (uint32_t)elapsed_ms_since(tick_end_ns, tick_start_ns);
@@ -2318,12 +2445,14 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 current_view_kind);
             }
 
-            if (!runtime->home_entry_logged && runtime->home.entry_progress >= 1.0f) {
+            if (!runtime->home_entry_logged && home_frame_presented &&
+                runtime->home.entry_progress >= 1.0f) {
                 runtime->home_entry_logged = true;
                 logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "HOME",
                                 "entry_complete frames=%u max_ms=%u",
                                 (unsigned)runtime->home_frames,
                                 (unsigned)runtime->home_max_frame_ms);
+                log_backlight_sample(runtime, "home_settled");
                 flush_runtime_logs(runtime, false);
                 if (runtime->platform->telemetry_write != NULL) {
                     struct telemetry_snapshot snapshot;
@@ -2418,9 +2547,16 @@ int32_t app_compute_poll_timeout_ms(const struct app_runtime *runtime, uint64_t 
         if (runtime->pending_disable_idle_poweroff) {
             next_deadline = min_deadline_ns(next_deadline, runtime->next_ipc_retry_ns);
         }
+        if (runtime->pending_brightness_correction && runtime->boot_player_configured) {
+            next_deadline = min_deadline_ns(next_deadline, runtime->next_brightness_retry_ns);
+        }
     } else if (runtime->state == UI_STATE_HOME || runtime->state == UI_STATE_LOCKED) {
         if (runtime->pending_disable_idle_poweroff) {
             next_deadline = min_deadline_ns(next_deadline, runtime->next_ipc_retry_ns);
+        }
+        if (runtime->state == UI_STATE_HOME && runtime->pending_brightness_correction &&
+            runtime->boot_player_configured) {
+            next_deadline = min_deadline_ns(next_deadline, runtime->next_brightness_retry_ns);
         }
         if (!runtime->crash_count_reset_done && runtime->initial_crash_count > 0u) {
             uint64_t reset_deadline =

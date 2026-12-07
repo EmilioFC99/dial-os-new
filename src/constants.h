@@ -106,8 +106,10 @@
 
 /* Brightness, volume, and battery bounds */
 #define BRIGHTNESS_BOOT_DEFAULT 180u
-#define BRIGHTNESS_VISIBLE_FLOOR 10u
 #define BRIGHTNESS_MAX_DEFAULT 255u
+#define BACKLIGHT_AWAKE_PERCENT 85u
+#define PERCENTAGE_DENOMINATOR 100u
+#define PERCENTAGE_ROUNDING_BIAS 50u
 #define VOLUME_DEFAULT 30u
 #define MAX_VOLUME_DEFAULT 120u
 #define VOLUME_HARD_MAX 120u
@@ -158,10 +160,13 @@
     "/sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/brightness"
 #define PATH_BACKLIGHT_MAX_BRIGHTNESS \
     "/sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/max_brightness"
+#define PATH_BACKLIGHT_ACTUAL_BRIGHTNESS \
+    "/sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/actual_brightness"
 #define PATH_BATTERY_CAPACITY "/sys/class/power_supply/cw221X-bat/capacity"
 #define PATH_PROC_SELF_STATUS "/proc/self/status"
 #define PATH_FIIO_PROCESS_FAILED "/usr/data/fiio/log/process_failed.txt"
 #define PATH_QUEUE_UI "/ui"
+#define PATH_PLAYER_SETTINGS "/usr/data/fiio/db/sysconfig.db"
 #define PATH_QUEUE_PLAYER "/player"
 #define PATH_TMP_ROOT "/tmp"
 #define PATH_SDCARD_MOUNT "/tmp/sdcard"

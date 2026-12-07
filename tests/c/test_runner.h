@@ -75,7 +75,9 @@ extern int test_assertions_count;
 
 typedef void (*test_case_function)(void);
 
+void run_player_brightness_tests(void);
 void run_protocol_tests(void);
+void run_backlight_reader_tests(void);
 void run_boot_sequence_tests(void);
 void run_home_screen_tests(void);
 void run_logger_tests(void);

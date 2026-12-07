@@ -11,6 +11,7 @@ struct boot_config_snapshot {
     uint8_t volume_level;
     uint8_t max_volume;
     uint8_t brightness;
+    bool has_brightness;
     bool has_valid_payload;
 };
 
@@ -118,7 +119,8 @@ size_t protocol_format_play_m3u(const char *disk_m3u_path, char *output_buffer,
 size_t protocol_format_play_pause_toggle(char *output_buffer, size_t buffer_capacity);
 size_t protocol_format_stop(char *output_buffer, size_t buffer_capacity);
 size_t protocol_format_seek_ms(uint32_t target_ms, char *output_buffer, size_t buffer_capacity);
-size_t protocol_format_set_play_mode(uint8_t play_mode, char *output_buffer, size_t buffer_capacity);
+size_t protocol_format_set_brightness(uint8_t brightness_level, char *output_buffer,
+                                       size_t buffer_capacity);
 size_t protocol_format_set_max_volume(uint8_t max_volume, char *output_buffer,
                                     size_t buffer_capacity);
 size_t protocol_format_set_gapless(bool enabled, char *output_buffer, size_t buffer_capacity);

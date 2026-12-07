@@ -35,12 +35,26 @@ struct hardware_status {
     uint64_t sd_free_megabytes;
 };
 
+struct backlight_level {
+    bool available;
+    uint16_t raw_pwm_level;
+};
+
+struct backlight_sample {
+    uint8_t requested_level;
+    struct backlight_level configured_level;
+    struct backlight_level driver_level;
+};
+
 struct platform_operations {
     void *context;
     uint64_t (*monotonic_ns)(void *context);
     bool (*display_acquire_surface)(void *context, struct framebuffer_surface *surface_out);
-    void (*display_present_surface)(void *context);
+    bool (*display_present_surface)(void *context);
+    uint8_t (*display_awake_brightness)(void *context);
     void (*display_set_brightness)(void *context, uint8_t brightness);
+    void (*display_read_backlight)(void *context, uint8_t requested_level,
+                                   struct backlight_sample *sample_out);
     void (*display_enter_sleep)(void *context);
     void (*display_begin_wake)(void *context);
     void (*display_finish_wake)(void *context, uint8_t restore_brightness);
