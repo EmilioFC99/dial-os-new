@@ -172,7 +172,9 @@ struct app_runtime {
     uint8_t max_volume;
     uint8_t saved_brightness;
     uint8_t requested_brightness;
+    bool backlight_wake_presentation_pending;
     bool backlight_wake_settled_pending;
+    bool home_first_presentation_logged;
     bool backlight_trace_finished;
     struct hardware_status hardware;
     bool shutting_down;

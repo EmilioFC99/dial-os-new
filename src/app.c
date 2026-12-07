@@ -525,12 +525,12 @@ static void copy_quick_seek_frame(const struct framebuffer_surface *display_surf
     }
 }
 
-static void render_home_screen(struct app_runtime *runtime) {
+static bool render_home_screen(struct app_runtime *runtime) {
     const struct platform_operations *platform = runtime->platform;
     uint64_t frame_start_nanoseconds = platform->monotonic_ns(platform->context);
     struct framebuffer_surface surface;
     if (!platform->display_acquire_surface(platform->context, &surface)) {
-        return;
+        return false;
     }
 
     const struct library_view_frame *albums = NULL;
@@ -584,8 +584,18 @@ static void render_home_screen(struct app_runtime *runtime) {
 
     uint64_t present_start_nanoseconds =
         albums != NULL ? platform->monotonic_ns(platform->context) : 0u;
-    platform->display_present_surface(platform->context);
+    if (!platform->display_present_surface(platform->context)) {
+        return false;
+    }
     uint64_t frame_end_nanoseconds = platform->monotonic_ns(platform->context);
+    if (!runtime->home_first_presentation_logged) {
+        runtime->home_first_presentation_logged = true;
+        log_backlight_sample(runtime, "home_first_presented");
+    }
+    if (runtime->backlight_wake_presentation_pending) {
+        runtime->backlight_wake_presentation_pending = false;
+        log_backlight_sample(runtime, "wake_home_presented");
+    }
 
     /* Consecutive presentations capture pacing, input, and work before rendering. */
     uint64_t previous_presentation = runtime->last_home_presentation_nanoseconds;
@@ -658,6 +668,8 @@ static void render_home_screen(struct app_runtime *runtime) {
             library_cover_cache_prefetch(&runtime->library_covers, NULL, 0u);
         }
     }
+
+    return true;
 }
 
 static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_nanoseconds) {
@@ -1713,8 +1725,8 @@ void app_handle_button_action(struct app_runtime *runtime, enum physical_button_
                 runtime->last_home_presentation_nanoseconds = 0u;
                 runtime->next_frame_ns = now_ns + BOOT_FRAME_PERIOD_NS;
                 set_ui_state(runtime, UI_STATE_HOME);
-                render_home_screen(runtime);
-                log_backlight_sample(runtime, "wake_home_presented");
+                runtime->backlight_wake_presentation_pending = true;
+                (void)render_home_screen(runtime);
                 log_backlight_sample(runtime, "before_brightness_restore");
                 runtime->platform->display_finish_wake(runtime->platform->context,
                                                        runtime->saved_brightness);
@@ -2334,8 +2346,8 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                 runtime->library.vinyl_rotation_radians = runtime->home.vinyl_rotation_radians;
             }
             uint64_t render_t0 = runtime->platform->monotonic_ns(runtime->platform->context);
-            render_home_screen(runtime);
-            if (runtime->backlight_wake_settled_pending &&
+            bool home_frame_presented = render_home_screen(runtime);
+            if (runtime->backlight_wake_settled_pending && home_frame_presented &&
                 runtime->home.entry_progress >= 1.0f) {
                 runtime->backlight_wake_settled_pending = false;
                 log_backlight_sample(runtime, "wake_home_settled_after_restore");
@@ -2367,7 +2379,8 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                                 current_view_kind);
             }
 
-            if (!runtime->home_entry_logged && runtime->home.entry_progress >= 1.0f) {
+            if (!runtime->home_entry_logged && home_frame_presented &&
+                runtime->home.entry_progress >= 1.0f) {
                 runtime->home_entry_logged = true;
                 logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "HOME",
                                 "entry_complete frames=%u max_ms=%u",

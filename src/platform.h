@@ -50,7 +50,7 @@ struct platform_operations {
     void *context;
     uint64_t (*monotonic_ns)(void *context);
     bool (*display_acquire_surface)(void *context, struct framebuffer_surface *surface_out);
-    void (*display_present_surface)(void *context);
+    bool (*display_present_surface)(void *context);
     void (*display_set_brightness)(void *context, uint8_t brightness);
     void (*display_read_backlight)(void *context, uint8_t requested_level,
                                    struct backlight_sample *sample_out);

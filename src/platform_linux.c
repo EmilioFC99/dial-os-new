@@ -296,17 +296,25 @@ static bool linux_display_acquire_surface(void *context, struct framebuffer_surf
     return true;
 }
 
-static void linux_display_present_surface(void *context) {
+static bool linux_display_present_surface(void *context) {
     struct platform_linux_state *state = (struct platform_linux_state *)context;
     if (state->fb_map == NULL || state->fb_fd < 0) {
-        return;
+        return false;
+    }
+    if (state->fb_page_count <= 1u) {
+        state->fb_active_page = 0u;
+        return true;
     }
     struct fb_var_screeninfo variable_info;
-    if (ioctl(state->fb_fd, FBIOGET_VSCREENINFO, &variable_info) == 0) {
-        variable_info.yoffset = state->fb_draw_page * state->fb_yres;
-        (void)ioctl(state->fb_fd, FBIOPAN_DISPLAY, &variable_info);
+    if (ioctl(state->fb_fd, FBIOGET_VSCREENINFO, &variable_info) != 0) {
+        return false;
+    }
+    variable_info.yoffset = state->fb_draw_page * state->fb_yres;
+    if (ioctl(state->fb_fd, FBIOPAN_DISPLAY, &variable_info) != 0) {
+        return false;
     }
     state->fb_active_page = state->fb_draw_page;
+    return true;
 }
 
 static void linux_display_read_backlight(void *context, uint8_t requested_level,

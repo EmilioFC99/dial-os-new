@@ -36,6 +36,13 @@ struct fake_platform_context {
     uint8_t last_brightness;
     struct backlight_sample backlight_sample;
     uint32_t backlight_sample_count;
+    uint32_t last_backlight_sample_present_count;
+    struct app_runtime *runtime;
+    bool fail_home_acquire_once;
+    bool fail_settled_home_acquire_once;
+    bool fail_next_present;
+    uint32_t failed_acquire_count;
+    uint32_t failed_present_count;
     bool is_sleeping;
     bool ipc_fail_next;
     uint32_t ipc_fail_remaining;
@@ -75,17 +82,36 @@ static uint64_t fake_monotonic_ns(void *context) {
 static bool fake_acquire_surface(void *context, struct framebuffer_surface *surface_out) {
     struct fake_platform_context *fake = (struct fake_platform_context *)context;
     record_call(fake, CALL_ACQUIRE_SURFACE);
+    if (fake->runtime != NULL && fake->runtime->state == UI_STATE_HOME &&
+        fake->fail_home_acquire_once) {
+        fake->fail_home_acquire_once = false;
+        fake->failed_acquire_count++;
+        return false;
+    }
+    if (fake->runtime != NULL && fake->runtime->state == UI_STATE_HOME &&
+        fake->runtime->home.entry_progress >= 1.0f &&
+        fake->fail_settled_home_acquire_once) {
+        fake->fail_settled_home_acquire_once = false;
+        fake->failed_acquire_count++;
+        return false;
+    }
     surface_out->pixels = fake->surface_pixels != NULL ? fake->surface_pixels : fake->pixels;
     surface_out->stride_pixels = fake->surface_pixels != NULL ? fake->surface_stride_pixels
                                                                : SCREEN_WIDTH;
     return true;
 }
 
-static void fake_present_surface(void *context) {
+static bool fake_present_surface(void *context) {
     struct fake_platform_context *fake = (struct fake_platform_context *)context;
     record_call(fake, CALL_PRESENT_SURFACE);
+    if (fake->fail_next_present) {
+        fake->fail_next_present = false;
+        fake->failed_present_count++;
+        return false;
+    }
     fake->present_count++;
     fake->now_ns += fake->present_duration_ns;
+    return true;
 }
 
 static void fake_set_brightness(void *context, uint8_t brightness) {
@@ -100,6 +126,7 @@ static void fake_read_backlight(void *context, uint8_t requested_level,
     *sample_out = fake->backlight_sample;
     sample_out->requested_level = requested_level;
     fake->backlight_sample_count++;
+    fake->last_backlight_sample_present_count = fake->present_count;
 }
 
 static void fake_enter_sleep(void *context) {
@@ -396,6 +423,7 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
 
     struct app_runtime runtime;
     app_initialize(&runtime, &operations);
+    fake.runtime = &runtime;
 
     TEST_ASSERT_EQ_I32(UI_STATE_BOOT_ANIMATION, runtime.state);
     TEST_ASSERT_EQ_U32(1u, fake.present_count);
@@ -432,12 +460,41 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
     TEST_ASSERT_EQ_STR("0664000C0000", fake.ipc_messages[0]);
     TEST_ASSERT_EQ_STR("0711000C0078", fake.ipc_messages[1]);
 
-    /* Complete remaining boot acts -> enters READY without blocking FAT32 fsync on Frame 0 */
-    advance_runtime_ticks(&runtime, &fake, 4700u);
+    /* The first Home acquire may fail; retry until the first frame is actually presented. */
+    fake.fail_home_acquire_once = true;
+    uint32_t boot_frame_attempts = 0u;
+    while (runtime.state != UI_STATE_READY && boot_frame_attempts < 700u) {
+        fake.now_ns += BOOT_FRAME_PERIOD_NS;
+        app_handle_tick(&runtime, fake.now_ns);
+        boot_frame_attempts++;
+    }
     TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
+    TEST_ASSERT_EQ_U32(1u, fake.failed_acquire_count);
+    TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "home_first_presented") == NULL);
+    advance_runtime_ticks(&runtime, &fake, 17u);
+    TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "home_first_presented") != NULL);
+    TEST_ASSERT_EQ_U32(fake.present_count, fake.last_backlight_sample_present_count);
     TEST_ASSERT_EQ_U32(0u, fake.telemetry_writes);
 
-    /* Finish Home entry (0.78s) -> telemetry flushes cleanly after transition settles */
+    /* A failed acquire at settled entry must not emit the settled marker until its retry. */
+    fake.fail_settled_home_acquire_once = true;
+    uint32_t failed_acquire_count = fake.failed_acquire_count;
+    uint32_t frame_attempts = 0u;
+    while (fake.failed_acquire_count == failed_acquire_count && frame_attempts < 100u) {
+        fake.now_ns += BOOT_FRAME_PERIOD_NS;
+        app_handle_tick(&runtime, fake.now_ns);
+        frame_attempts++;
+    }
+    TEST_ASSERT_EQ_U32(failed_acquire_count + 1u, fake.failed_acquire_count);
+    TEST_ASSERT_FALSE(runtime.home_entry_logged);
+    TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "home_settled") == NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "home_settled") == NULL);
+    advance_runtime_ticks(&runtime, &fake, 17u);
+    TEST_ASSERT_TRUE(runtime.home_entry_logged);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "home_settled") != NULL);
+    TEST_ASSERT_EQ_U32(fake.present_count, fake.last_backlight_sample_present_count);
+
+    /* Continue after the successful settled retry; telemetry flushes after transition settles. */
     advance_runtime_ticks(&runtime, &fake, 850u);
     TEST_ASSERT_EQ_U32(1u, fake.telemetry_writes);
     TEST_ASSERT_TRUE(fake.last_telemetry.idle_poweroff_disabled);
@@ -547,6 +604,7 @@ static void test_volume_lock_wake_ordering_and_shutdown(void) {
 
     struct app_runtime runtime;
     app_initialize(&runtime, &operations);
+    fake.runtime = &runtime;
 
     struct inbound_ipc_message aa24 = make_aa24_message(0u, 2u, 140u);
     app_handle_ipc_message(&runtime, &aa24);
@@ -578,7 +636,6 @@ static void test_volume_lock_wake_ordering_and_shutdown(void) {
     TEST_ASSERT_EQ_U32(140u, fake.last_brightness);
     TEST_ASSERT_EQ_U32(0u, runtime.requested_brightness);
 
-    /* Wake must call begin_wake -> probe -> acquire -> present -> finish_wake */
     fake.trace_count = 0u;
     app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
     TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
@@ -590,8 +647,10 @@ static void test_volume_lock_wake_ordering_and_shutdown(void) {
     TEST_ASSERT_EQ_I32(CALL_FINISH_WAKE, fake.trace[4]);
     TEST_ASSERT_EQ_U32(77u, fake.last_brightness);
     TEST_ASSERT_EQ_U32(77u, runtime.requested_brightness);
+    TEST_ASSERT_EQ_U32(0u, fake.failed_present_count);
     TEST_ASSERT_TRUE(fake.backlight_sample_count >= 7u);
     advance_runtime_ticks(&runtime, &fake, 17u);
+    TEST_ASSERT_EQ_U32(fake.present_count, fake.last_backlight_sample_present_count);
 
     /* The locked update remains unavailable on sysfs until wake applies its target. */
     app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
@@ -631,6 +690,48 @@ static void test_volume_lock_wake_ordering_and_shutdown(void) {
     TEST_ASSERT_TRUE(fake.shutdown_screen_was_locked);
     TEST_ASSERT_EQ_U32(presents_before_shutdown, fake.present_count);
     TEST_ASSERT_EQ_STR("0715000C0000", fake.ipc_messages[fake.ipc_count - 1u]);
+    app_destroy(&runtime);
+}
+
+static void test_failed_wake_presentation_retries_trace_marker(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    fake.runtime = &runtime;
+
+    struct inbound_ipc_message aa24 = make_aa24_message(48u, 120u, 91u);
+    app_handle_ipc_message(&runtime, &aa24);
+    advance_runtime_ticks(&runtime, &fake, 9850u);
+    TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
+
+    app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
+    TEST_ASSERT_EQ_I32(UI_STATE_LOCKED, runtime.state);
+    fake.fail_next_present = true;
+    app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
+    TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
+    TEST_ASSERT_EQ_U32(1u, fake.failed_present_count);
+    TEST_ASSERT_EQ_U32(91u, fake.last_brightness);
+    TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "wake_home_presented") == NULL);
+
+    fake.fail_settled_home_acquire_once = true;
+    advance_runtime_ticks(&runtime, &fake, 17u);
+    TEST_ASSERT_EQ_U32(1u, fake.failed_acquire_count);
+    TEST_ASSERT_FALSE(runtime.backlight_trace_finished);
+    TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "wake_home_settled_after_restore") == NULL);
+
+    advance_runtime_ticks(&runtime, &fake, 17u);
+    TEST_ASSERT_TRUE(runtime.backlight_trace_finished);
+    TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "wake_home_presented") != NULL);
+    const char *restore_log = strstr(runtime.logger.buffer, "after_brightness_restore requested=91");
+    const char *presentation_log = strstr(runtime.logger.buffer, "wake_home_presented requested=91");
+    const char *settled_log = strstr(runtime.logger.buffer,
+                                     "wake_home_settled_after_restore requested=91");
+    TEST_ASSERT_TRUE(restore_log != NULL && presentation_log != NULL && settled_log != NULL);
+    TEST_ASSERT_TRUE(restore_log < presentation_log && presentation_log < settled_log);
+    TEST_ASSERT_EQ_U32(fake.present_count, fake.last_backlight_sample_present_count);
     app_destroy(&runtime);
 }
 
@@ -1858,6 +1959,7 @@ void run_app_tests(void) {
     RUN_TEST(test_warning_timeout_and_late_recovery);
     RUN_TEST(test_aa22_delayed_sd_probes_and_stability_reset);
     RUN_TEST(test_volume_lock_wake_ordering_and_shutdown);
+    RUN_TEST(test_failed_wake_presentation_retries_trace_marker);
     RUN_TEST(test_crash_screen_gate_and_ipc_ignoring);
     RUN_TEST(test_home_touch_appearance_persistence_and_live_telemetry);
     RUN_TEST(test_warning_tap_to_retry_recovery);
