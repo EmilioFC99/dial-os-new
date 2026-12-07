@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define NP_PI 3.14159265359f
+#define QUEUE_ROWS_PER_HALF_TURN 3.0f
 #define NP_TWO_PI 6.28318530718f
 
 static float clamp_f32(float value, float minimum, float maximum) {
@@ -619,6 +620,7 @@ void now_playing_controller_step(struct now_playing_controller *controller, floa
 
     /* Queue spring snap */
     if (controller->queue_sheet_open && controller->pointer_mode != NP_PTR_QUEUE_LIST &&
+        controller->pointer_mode != NP_PTR_QUEUE_RIM &&
         controller->engine != NULL && controller->engine->queue_total > 0u) {
         int32_t max_slot = (int32_t)controller->engine->queue_total - 1;
         if (controller->queue_target_index < 0) {
@@ -736,6 +738,7 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
     bool has_track = (controller->engine != NULL && controller->engine->has_active_track);
 
     if (event->kind == TOUCH_EVENT_DOWN) {
+        controller->queue_rim_pending = false;
         controller->pointer_active = true;
         controller->pointer_start_x = event->x;
         controller->pointer_start_y = event->y;
@@ -777,6 +780,10 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
             return;
         }
         if (controller->queue_sheet_open) {
+            float offset_x = event->x - SCREEN_CENTER_X;
+            float offset_y = event->y - SCREEN_CENTER_Y;
+            controller->queue_rim_pending = hypotf(offset_x, offset_y) >= RIM_START_MIN_RADIUS_PX;
+            controller->pointer_last_angle = atan2f(offset_y, offset_x);
             if (event->y <= 104) {
                 controller->pointer_mode = NP_PTR_QUEUE_HEADER;
             } else {
@@ -820,6 +827,39 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                 break;
         }
         return;
+    }
+
+    if (controller->pointer_active &&
+        (controller->queue_rim_pending || controller->pointer_mode == NP_PTR_QUEUE_RIM)) {
+        float offset_x = event->x - SCREEN_CENTER_X;
+        float offset_y = event->y - SCREEN_CENTER_Y;
+        float angle = atan2f(offset_y, offset_x);
+        float sweep = wrap_angle_delta(angle - controller->pointer_last_angle);
+        if (controller->queue_rim_pending) {
+            float drift = hypotf(event->x - controller->pointer_start_x,
+                                 event->y - controller->pointer_start_y);
+            if (drift < HOME_TAP_DRIFT_LIMIT_PX && event->kind == TOUCH_EVENT_MOVE) {
+                return;
+            }
+            controller->queue_rim_pending = false;
+            if (drift >= HOME_TAP_DRIFT_LIMIT_PX && hypotf(offset_x, offset_y) >= RIM_ENGAGE_MIN_RADIUS_PX &&
+                fabsf(sweep) > RIM_ENGAGE_MIN_ANGLE_RADIANS) {
+                controller->pointer_mode = NP_PTR_QUEUE_RIM;
+                controller->queue_pressed_row = -1;
+            }
+        }
+        if (controller->pointer_mode == NP_PTR_QUEUE_RIM) {
+            uint32_t total = controller->engine != NULL ? controller->engine->queue_total : 0u;
+            float last_slot = total > 0u ? (float)(total - 1u) : 0.0f;
+            controller->queue_scroll = clamp_f32(
+                controller->queue_scroll + sweep * QUEUE_ROWS_PER_HALF_TURN / NP_PI, 0.0f, last_slot);
+            controller->pointer_last_angle = angle;
+            controller->queue_target_index = (int32_t)lroundf(controller->queue_scroll);
+            ensure_queue_window_covers(controller, (uint32_t)controller->queue_target_index);
+            if (event->kind == TOUCH_EVENT_MOVE) {
+                return;
+            }
+        }
     }
 
     if (event->kind == TOUCH_EVENT_MOVE) {
@@ -1036,10 +1076,10 @@ void now_playing_controller_handle_touch(struct now_playing_controller *controll
                 controller->queue_scroll = clamp_f32(
                     controller->pointer_start_scroll - (float)delta_y / 58.0f, -0.38f,
                     max_scroll + 0.35f);
-                uint64_t dt_ms = event->timestamp_ms > controller->pointer_last_timestamp_ms
+                uint64_t sample_interval_ms = event->timestamp_ms > controller->pointer_last_timestamp_ms
                                      ? (event->timestamp_ms - controller->pointer_last_timestamp_ms)
                                      : 26ull;
-                controller->queue_velocity = -(float)step_y / ((float)dt_ms * 0.058f);
+                controller->queue_velocity = -(float)step_y / ((float)sample_interval_ms * 0.058f);
                 uint32_t center = (uint32_t)clamp_f32(roundf(controller->queue_scroll), 0.0f, max_scroll);
                 ensure_queue_window_covers(controller, center);
                 break;

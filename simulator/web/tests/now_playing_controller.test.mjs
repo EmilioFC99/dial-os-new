@@ -1540,6 +1540,21 @@ describe("createNowPlayingController skip transitions, quick actions, and queue 
     assert.ok(detailsSnapshot.trackDetails.trackIndexLabel.includes("2"));
   });
 
+  test("Queue rim follows both directions and stops at the first row", () => {
+    const { nowPlayingController: controller } = createNowPlayingTestHarness();
+    controller.handlePointerDown(DISPLAY_CENTER_PX, QUEUE_PULL_START_Y);
+    controller.handlePointerMove(DISPLAY_CENTER_PX, QUEUE_PULL_END_Y);
+    controller.handlePointerUp(DISPLAY_CENTER_PX, QUEUE_PULL_END_Y);
+    controller.handlePointerDown(180, 30);
+    controller.handlePointerMove(330, 180);
+    assert.equal(controller.getRenderSnapshot().queueScrollPosition, 1.5);
+    controller.handlePointerMove(180, 30);
+    controller.handlePointerMove(30, 180);
+    controller.handlePointerUp(30, 180);
+    assert.equal(controller.getRenderSnapshot().queueTargetScroll, 0);
+    assert.equal(controller.getRenderSnapshot().queueSheetOpen, true);
+  });
+
   test("swipe-up opens Context Queue Sheet at active queueIndex, selects rows, snaps drags, and closes on pull-down", () => {
     const { nowPlayingController, callbackLogs } = createNowPlayingTestHarness({
       sourceSpec: { trackId: "t3", queueSource: "all-songs" },

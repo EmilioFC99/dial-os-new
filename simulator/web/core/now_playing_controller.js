@@ -10,6 +10,9 @@ import {
 import {
   DISPLAY_CENTER_PX,
   FULL_CIRCLE_RADIANS,
+  RIM_START_MIN_RADIUS_PX,
+  RIM_ENGAGE_MIN_RADIUS_PX,
+  RIM_ENGAGE_MIN_ANGLE_DELTA,
   clamp,
   formatClockTime,
   lerp,
@@ -43,6 +46,7 @@ const UNTIMED_START_OFFSET_RATIO = 0.03;
 const UNTIMED_SPAN_RATIO = 0.93;
 const UNTIMED_MAX_PROGRESS_RATIO = 0.9999;
 
+const QUEUE_ROWS_PER_HALF_TURN = 3;
 const QUEUE_CHORD_RADIUS_PX = 152;
 const QUEUE_SAFE_DELTA_Y_MAX_PX = 138;
 const QUEUE_CHORD_MIN_SQUARED = 100;
@@ -762,6 +766,7 @@ export function createNowPlayingController({
   let queueScrollPosition = 0;
   let queueTargetScroll = 0;
   let pressedQueueRowIndex = null;
+  let queueRimPending = false;
   let queuePointerStartScroll = 0;
   let queuePointerVelocityY = 0;
 
@@ -800,7 +805,7 @@ export function createNowPlayingController({
   let pointerStartDistFromCenter = 0;
   let pointerMovedDistance = 0;
   let pointerHoldSeconds = 0;
-  let volumeLastAngle = 0;
+  let pointerLastAngle = 0;
 
   function clearPendingSingleTap() {
     pendingSingleTapActive = false;
@@ -817,7 +822,7 @@ export function createNowPlayingController({
     pointerStartDistFromCenter = 0;
     pointerMovedDistance = 0;
     pointerHoldSeconds = 0;
-    volumeLastAngle = 0;
+    pointerLastAngle = 0;
     seekHoldSeconds = 0;
     seekHoldTriggered = false;
     isSeeking = false;
@@ -1899,7 +1904,7 @@ export function createNowPlayingController({
       }
     }
 
-    if (queueSheetOpen && (!pointerActive || pointerMode !== "queue-list")) {
+    if (queueSheetOpen && (!pointerActive || (pointerMode !== "queue-list" && pointerMode !== "queue-rim"))) {
       const maxQueueScroll = Math.max(0, queueTracks.length - QUEUE_VISIBLE_TAIL_SLOTS);
       queueTargetScroll = clamp(queueTargetScroll, 0, maxQueueScroll);
       queueScrollPosition = lerp(
@@ -1974,10 +1979,11 @@ export function createNowPlayingController({
     pointerStartY = pointY;
     pointerLastX = pointX;
     pointerLastY = pointY;
+    queueRimPending = false;
     pointerStartDistFromCenter = distanceFromCenter;
     pointerMovedDistance = 0;
     pointerHoldSeconds = 0;
-    volumeLastAngle = startAngleFromCenter;
+    pointerLastAngle = startAngleFromCenter;
     seekHoldSeconds = 0;
     seekHoldProgress = 0;
     seekHoldTriggered = false;
@@ -2031,6 +2037,7 @@ export function createNowPlayingController({
     }
 
     if (queueSheetOpen) {
+      queueRimPending = distanceFromCenter >= RIM_START_MIN_RADIUS_PX;
       if (pointX <= LEFT_EDGE_SWIPE_MAX_X_PX) {
         pointerMode = "back-swipe";
       } else if (pointY <= QUEUE_HEADER_MAX_Y_PX) {
@@ -2100,6 +2107,32 @@ export function createNowPlayingController({
     pointerMovedDistance = Math.max(pointerMovedDistance, Math.hypot(deltaX, deltaY));
     pointerLastX = pointX;
     pointerLastY = pointY;
+
+    if (queueRimPending || pointerMode === "queue-rim") {
+      const offsetX = pointX - DISPLAY_CENTER_PX;
+      const offsetY = pointY - DISPLAY_CENTER_PX;
+      const angle = Math.atan2(offsetY, offsetX);
+      const sweep = normalizeAngleDelta(angle, pointerLastAngle);
+      if (queueRimPending) {
+        if (pointerMovedDistance < NOW_PLAYING_CONSTANTS.TAP_DRIFT_LIMIT_PX) {
+          return;
+        }
+        queueRimPending = false;
+        if (Math.hypot(offsetX, offsetY) >= RIM_ENGAGE_MIN_RADIUS_PX &&
+            Math.abs(sweep) > RIM_ENGAGE_MIN_ANGLE_DELTA) {
+          pointerMode = "queue-rim";
+          pressedQueueRowIndex = null;
+        }
+      }
+      if (pointerMode === "queue-rim") {
+        const lastSlot = Math.max(0, queueTracks.length - QUEUE_VISIBLE_TAIL_SLOTS);
+        const rowDelta = sweep * QUEUE_ROWS_PER_HALF_TURN / Math.PI;
+        queueScrollPosition = clamp(queueScrollPosition + rowDelta, 0, lastSlot);
+        queueTargetScroll = Math.round(queueScrollPosition);
+        pointerLastAngle = angle;
+        return;
+      }
+    }
 
     if (pointerMode === "back-swipe") {
       backSwipeProgress =
@@ -2183,8 +2216,8 @@ export function createNowPlayingController({
 
     if (pointerMode === "volume") {
       const currentAngle = Math.atan2(pointY - DISPLAY_CENTER_PX, pointX - DISPLAY_CENTER_PX);
-      const deltaAngle = normalizeAngleDelta(currentAngle, volumeLastAngle);
-      volumeLastAngle = currentAngle;
+      const deltaAngle = normalizeAngleDelta(currentAngle, pointerLastAngle);
+      pointerLastAngle = currentAngle;
       adjustVolume(volumeLevel - deltaAngle / NOW_PLAYING_CONSTANTS.VOLUME_FULL_ARC_RADIANS);
       return;
     }
@@ -2315,6 +2348,10 @@ export function createNowPlayingController({
 
     const releaseX = Number.isFinite(pointX) ? pointX : pointerLastX;
     const releaseY = Number.isFinite(pointY) ? pointY : pointerLastY;
+    if ((queueRimPending || pointerMode === "queue-rim") &&
+        (releaseX !== pointerLastX || releaseY !== pointerLastY)) {
+      handlePointerMove(releaseX, releaseY);
+    }
     const totalDeltaX = releaseX - pointerStartX;
     const totalDeltaY = releaseY - pointerStartY;
     const finalDistance = Math.hypot(totalDeltaX, totalDeltaY);
@@ -2359,6 +2396,7 @@ export function createNowPlayingController({
       activeMode === "volume-pending" ||
       activeMode === "idle-bg" ||
       activeMode === "queue-header" ||
+      activeMode === "queue-rim" ||
       activeMode === "details"
     ) {
       return;
