@@ -15,6 +15,17 @@
 #define PERSPECTIVE_FOCAL_PX 640.0f
 #define MAX_FAST_POLYGON_VERTICES 24u
 
+static inline float normalize_angle_delta(float target_angle, float base_angle) {
+    float delta = target_angle - base_angle;
+    while (delta > HALF_CIRCLE_RADIANS) {
+        delta -= FULL_CIRCLE_RADIANS;
+    }
+    while (delta < -HALF_CIRCLE_RADIANS) {
+        delta += FULL_CIRCLE_RADIANS;
+    }
+    return delta;
+}
+
 enum text_align_mode {
     TEXT_ALIGN_LEFT = 0,
     TEXT_ALIGN_CENTER = 1,

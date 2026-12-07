@@ -31,17 +31,6 @@ static float lerp_f32(float start_value, float end_value, float factor) {
     return start_value + (end_value - start_value) * factor;
 }
 
-static float normalize_angle_delta(float target_angle, float base_angle) {
-    float delta = target_angle - base_angle;
-    while (delta > HALF_CIRCLE_RADIANS) {
-        delta -= FULL_CIRCLE_RADIANS;
-    }
-    while (delta < -HALF_CIRCLE_RADIANS) {
-        delta += FULL_CIRCLE_RADIANS;
-    }
-    return delta;
-}
-
 void library_compute_hub_tile_rect(uint32_t tile_index, float scroll_pair_position,
                                    struct library_hub_tile_rect *rect_out) {
     if (rect_out == NULL) {
@@ -1969,7 +1958,7 @@ void library_controller_handle_touch(struct library_controller *controller,
         float rel_x = (float)event->x - (float)SCREEN_CENTER_X;
         float rel_y = (float)event->y - (float)SCREEN_CENTER_Y;
         float radius = hypotf(rel_x, rel_y);
-        if (view->kind != LIB_VIEW_EMPTY && radius >= LIBRARY_ARC_RIM_MIN_RADIUS_PX) {
+        if (view->kind != LIB_VIEW_EMPTY && radius >= RIM_START_MIN_RADIUS_PX) {
             controller->pointer_mode = LIB_PTR_RIM_PENDING;
             controller->pointer_started_in_left_edge =
                 ((float)event->x <= LIBRARY_RIM_BACK_SWIPE_MAX_X);
@@ -2127,7 +2116,7 @@ void library_controller_handle_touch(struct library_controller *controller,
                 float radius = hypotf(rel_x, rel_y);
                 float angle = atan2f(rel_y, rel_x);
                 float angle_delta = fabsf(normalize_angle_delta(angle, controller->arc_start_angle));
-                if (radius >= LIBRARY_ARC_ENGAGE_MIN_RADIUS_PX && angle_delta > 0.03f) {
+                if (radius >= RIM_ENGAGE_MIN_RADIUS_PX && angle_delta > RIM_ENGAGE_MIN_ANGLE_RADIANS) {
                     controller->pointer_mode = LIB_PTR_ARC_SCROLL;
                     controller->arc_current_angle = angle;
                     controller->arc_signed_sweep = 0.0f;

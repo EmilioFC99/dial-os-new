@@ -264,7 +264,8 @@ void home_controller_step(struct home_controller *controller, float delta_second
         controller->elapsed_fractional_ms = 0.0f;
     }
 
-    if (controller->pointer_mode != HOME_POINTER_CAROUSEL) {
+    if (controller->pointer_mode == HOME_POINTER_NONE ||
+        controller->pointer_mode == HOME_POINTER_BACK_SWIPE) {
         float snap_blend = 1.0f - expf(-HOME_SNAP_SPRING_RATE * delta_seconds);
         controller->scroll_position =
             render_lerp_f32(controller->scroll_position, (float)controller->target_slot, snap_blend);
@@ -419,6 +420,11 @@ enum home_controller_event home_controller_handle_touch(struct home_controller *
             } else {
                 controller->pointer_mode = HOME_POINTER_NONE;
             }
+        } else if (hypotf(event->x - SCREEN_CENTER_X, event->y - SCREEN_CENTER_Y) >=
+                   RIM_START_MIN_RADIUS_PX) {
+            controller->pointer_mode = HOME_POINTER_RIM_PENDING;
+            controller->pointer_angle =
+                atan2f(event->y - SCREEN_CENTER_Y, event->x - SCREEN_CENTER_X);
         } else {
             controller->pointer_mode = HOME_POINTER_CAROUSEL;
         }
@@ -432,16 +438,37 @@ enum home_controller_event home_controller_handle_touch(struct home_controller *
         controller->max_pointer_drift_px = radial_drift;
     }
 
+    if (controller->pointer_mode == HOME_POINTER_RIM_PENDING ||
+        controller->pointer_mode == HOME_POINTER_RIM_SCROLL) {
+        float offset_x = event->x - SCREEN_CENTER_X;
+        float offset_y = event->y - SCREEN_CENTER_Y;
+        float angle = atan2f(offset_y, offset_x);
+        float sweep = normalize_angle_delta(angle, controller->pointer_angle);
+        if (controller->pointer_mode == HOME_POINTER_RIM_PENDING &&
+            radial_drift >= HOME_TAP_DRIFT_LIMIT_PX) {
+            bool follows_rim = hypotf(offset_x, offset_y) >= RIM_ENGAGE_MIN_RADIUS_PX &&
+                               fabsf(sweep) > RIM_ENGAGE_MIN_ANGLE_RADIANS;
+            controller->pointer_mode = follows_rim ? HOME_POINTER_RIM_SCROLL : HOME_POINTER_CAROUSEL;
+        }
+        if (controller->pointer_mode == HOME_POINTER_RIM_SCROLL) {
+            controller->scroll_position += sweep * (HOME_APP_COUNT - 1) / HALF_CIRCLE_RADIANS;
+            controller->focused_slot = (int32_t)lroundf(controller->scroll_position);
+            controller->pointer_angle = angle;
+        }
+    }
+
     if (event->kind == TOUCH_EVENT_MOVE) {
         if (controller->pointer_mode == HOME_POINTER_CAROUSEL) {
             float delta_x = (float)(event->x - controller->pointer_last_x);
-            float dt_ms = (float)(event->timestamp_ms > controller->pointer_last_timestamp_ms
-                                      ? event->timestamp_ms - controller->pointer_last_timestamp_ms
-                                      : 26ull);
-            dt_ms = render_clamp_f32(dt_ms, VELOCITY_MIN_DT_MS, VELOCITY_MAX_DT_MS);
-            float normalized_vx = delta_x * (VELOCITY_FRAME_REFERENCE_MS / dt_ms);
+            float sample_interval_ms =
+                event->timestamp_ms > controller->pointer_last_timestamp_ms
+                    ? (float)(event->timestamp_ms - controller->pointer_last_timestamp_ms)
+                    : 26.0f;
+            sample_interval_ms =
+                render_clamp_f32(sample_interval_ms, VELOCITY_MIN_DT_MS, VELOCITY_MAX_DT_MS);
+            float horizontal_velocity = delta_x * (VELOCITY_FRAME_REFERENCE_MS / sample_interval_ms);
             controller->pointer_velocity_x =
-                render_lerp_f32(controller->pointer_velocity_x, normalized_vx, 0.65f);
+                render_lerp_f32(controller->pointer_velocity_x, horizontal_velocity, 0.65f);
             controller->scroll_position =
                 controller->pointer_start_scroll - drift_x / HOME_DRAG_PIXELS_PER_DETENT;
             controller->focused_slot = (int32_t)lroundf(controller->scroll_position);
@@ -458,6 +485,11 @@ enum home_controller_event home_controller_handle_touch(struct home_controller *
     /* TOUCH_EVENT_UP */
     enum home_pointer_mode active_mode = controller->pointer_mode;
     controller->pointer_mode = HOME_POINTER_NONE;
+
+    if (active_mode == HOME_POINTER_RIM_SCROLL) {
+        controller->target_slot = controller->focused_slot;
+        return HOME_EVENT_NONE;
+    }
 
     if (controller->max_pointer_drift_px <= HOME_TAP_DRIFT_LIMIT_PX) {
         controller->back_swipe_progress = 0.0f;

@@ -736,3 +736,34 @@ describe("createHomeController boundaries and negative guards", () => {
     assert.equal(homeController.getRenderSnapshot().libraryHubScrollPosition, 0);
   });
 });
+
+test("Home follows consecutive rim turns and reversals until release", () => {
+  const controller = createSettledHomeController();
+  const radius = 150;
+  let pointX = DISPLAY_CENTER_PX + radius;
+  let pointY = DISPLAY_CENTER_PX;
+  controller.handlePointerDown(pointX, pointY);
+  for (let sample = 1; sample <= 290; sample += 1) {
+    const angleSteps = sample <= 96 ? sample : 192 - sample;
+    const angle = angleSteps * 2 * Math.PI / 48;
+    pointX = DISPLAY_CENTER_PX + Math.round(radius * Math.cos(angle));
+    pointY = DISPLAY_CENTER_PX + Math.round(radius * Math.sin(angle));
+    controller.handlePointerMove(pointX, pointY);
+    controller.step(0.026);
+    assert.ok(Math.abs(controller.getRenderSnapshot().scrollPosition - angleSteps / 8) < 0.01);
+  }
+  controller.handlePointerUp(pointX, pointY);
+  const snapshot = advanceController(controller, STEP_DELTA_SECONDS, SETTLE_STEP_COUNT);
+  assert.equal(snapshot.targetSlot, -12);
+  assert.equal(snapshot.focusedApp.id, "now-playing");
+  assert.equal(snapshot.launchTarget, 0);
+});
+
+test("Home ignores small rim drift and accepts a horizontal swipe inward", () => {
+  const controller = createSettledHomeController();
+  controller.handlePointerDown(330, 180);
+  controller.handlePointerMove(330, 186);
+  assert.equal(controller.getRenderSnapshot().scrollPosition, 0);
+  controller.handlePointerMove(218, 180);
+  assert.equal(controller.getRenderSnapshot().scrollPosition, 1);
+});

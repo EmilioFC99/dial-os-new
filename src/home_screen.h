@@ -37,7 +37,9 @@ enum home_controller_event {
 enum home_pointer_mode {
     HOME_POINTER_NONE = 0,
     HOME_POINTER_CAROUSEL = 1,
-    HOME_POINTER_BACK_SWIPE = 2
+    HOME_POINTER_BACK_SWIPE = 2,
+    HOME_POINTER_RIM_PENDING,
+    HOME_POINTER_RIM_SCROLL
 };
 
 struct home_telemetry {
@@ -113,6 +115,7 @@ struct home_controller {
     int32_t pointer_last_x;
     uint64_t pointer_last_timestamp_ms;
     float pointer_start_scroll;
+    float pointer_angle;
     float pointer_velocity_x;
     float max_pointer_drift_px;
     bool pointer_started_in_left_edge;
