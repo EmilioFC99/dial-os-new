@@ -2,6 +2,7 @@
 
 #include "app.h"
 #include "constants.h"
+#include "backlight_reader.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -306,6 +307,13 @@ static void linux_display_present_surface(void *context) {
         (void)ioctl(state->fb_fd, FBIOPAN_DISPLAY, &variable_info);
     }
     state->fb_active_page = state->fb_draw_page;
+}
+
+static void linux_display_read_backlight(void *context, uint8_t requested_level,
+                                         struct backlight_sample *sample_out) {
+    (void)context;
+    backlight_read_sample(requested_level, PATH_BACKLIGHT_BRIGHTNESS, PATH_BACKLIGHT_ACTUAL_BRIGHTNESS,
+                         sample_out);
 }
 
 static void linux_display_set_brightness(void *context, uint8_t brightness) {
@@ -739,6 +747,7 @@ bool platform_linux_initialize(struct platform_linux_state *state,
     operations_out->display_acquire_surface = linux_display_acquire_surface;
     operations_out->display_present_surface = linux_display_present_surface;
     operations_out->display_set_brightness = linux_display_set_brightness;
+    operations_out->display_read_backlight = linux_display_read_backlight;
     operations_out->display_enter_sleep = linux_display_enter_sleep;
     operations_out->display_begin_wake = linux_display_begin_wake;
     operations_out->display_finish_wake = linux_display_finish_wake;

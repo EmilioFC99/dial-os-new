@@ -158,6 +158,8 @@
     "/sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/brightness"
 #define PATH_BACKLIGHT_MAX_BRIGHTNESS \
     "/sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/max_brightness"
+#define PATH_BACKLIGHT_ACTUAL_BRIGHTNESS \
+    "/sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/actual_brightness"
 #define PATH_BATTERY_CAPACITY "/sys/class/power_supply/cw221X-bat/capacity"
 #define PATH_PROC_SELF_STATUS "/proc/self/status"
 #define PATH_FIIO_PROCESS_FAILED "/usr/data/fiio/log/process_failed.txt"
