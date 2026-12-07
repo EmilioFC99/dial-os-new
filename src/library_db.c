@@ -1,4 +1,5 @@
 #include "library_db.h"
+#include "worker_clock.h"
 #include "crash_context.h"
 
 #include "sqlite3.h"
@@ -475,7 +476,7 @@ static bool schema_version_matches_or_empty(sqlite3 *handle) {
     return atoi(version_text) == LIBRARY_DB_SCHEMA_VERSION;
 }
 
-static sqlite3 *open_and_init_handle(const char *database_path) {
+static sqlite3 *open_and_init_handle(const char *database_path, uint64_t *integrity_check_ns) {
     sqlite3 *handle = NULL;
     int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
     if (sqlite3_open_v2(database_path, &handle, flags, NULL) != SQLITE_OK) {
@@ -484,7 +485,14 @@ static sqlite3 *open_and_init_handle(const char *database_path) {
         }
         return NULL;
     }
-    if (!configure_pragmas(handle) || !verify_quick_check(handle) ||
+    if (!configure_pragmas(handle)) {
+        sqlite3_close(handle);
+        return NULL;
+    }
+    uint64_t check_start_ns = worker_monotonic_ns();
+    bool integrity_ok = verify_quick_check(handle);
+    *integrity_check_ns += worker_monotonic_ns() - check_start_ns;
+    if (!integrity_ok ||
         !schema_version_matches_or_empty(handle) || !create_schema(handle)) {
         sqlite3_close(handle);
         return NULL;
@@ -512,14 +520,14 @@ bool library_db_open(struct library_db *database, const char *directory_path) {
 
     char database_path[LIBRARY_DB_PATH_BYTES + 32u];
     snprintf(database_path, sizeof(database_path), "%s/%s", directory_path, LIBRARY_DB_FILE_NAME);
-    sqlite3 *handle = open_and_init_handle(database_path);
+    sqlite3 *handle = open_and_init_handle(database_path, &database->integrity_check_ns);
     if (handle == NULL) {
         /* Corrupt or unreadable DB: quarantine so user never gets stuck on boot. */
         char corrupt_path[LIBRARY_DB_PATH_BYTES + 32u];
         snprintf(corrupt_path, sizeof(corrupt_path), "%s/%s", directory_path,
                  LIBRARY_DB_CORRUPT_FILE_NAME);
         (void)rename(database_path, corrupt_path);
-        handle = open_and_init_handle(database_path);
+        handle = open_and_init_handle(database_path, &database->integrity_check_ns);
     }
     if (handle == NULL) {
         pthread_mutex_destroy(&database->mutex);
@@ -1171,6 +1179,29 @@ bool library_db_read_counts(struct library_db *database, struct library_db_count
         database->handle, "SELECT COUNT(*) FROM artists WHERE is_favorite = 1;");
     pthread_mutex_unlock(&database->mutex);
     return true;
+}
+
+void library_db_read_catalog(struct library_db *database, struct library_catalog *catalog) {
+    if (catalog == NULL) {
+        return;
+    }
+    if (database == NULL || database->handle == NULL) {
+        memset(&catalog->counts, 0, sizeof(catalog->counts));
+        catalog->album_sort_mode = LIBRARY_SORT_ALPHABETICAL;
+        catalog->artist_sort_mode = LIBRARY_SORT_ALPHABETICAL;
+        catalog->playlists_sort_mode = LIBRARY_SORT_ALPHABETICAL;
+        return;
+    }
+    (void)library_db_read_counts(database, &catalog->counts);
+    catalog->album_sort_mode =
+        library_db_get_sort_mode(database, LIBRARY_DB_SORT_SCOPE_ALBUMS);
+    catalog->artist_sort_mode =
+        library_db_get_sort_mode(database, LIBRARY_DB_SORT_SCOPE_ARTISTS);
+    catalog->playlists_sort_mode =
+        library_db_get_sort_mode(database, LIBRARY_DB_SORT_SCOPE_PLAYLISTS);
+    if (catalog->playlists_sort_mode == LIBRARY_SORT_LIKED_FIRST) {
+        catalog->playlists_sort_mode = LIBRARY_SORT_ALPHABETICAL;
+    }
 }
 
 bool library_db_toggle_favorite(struct library_db *database, enum library_db_favorite_kind kind,

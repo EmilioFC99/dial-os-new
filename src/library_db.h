@@ -156,6 +156,7 @@ struct library_db_playback_state {
 struct library_db {
     struct sqlite3 *handle;
     pthread_mutex_t mutex;
+    uint64_t integrity_check_ns;
     char directory_path[LIBRARY_DB_PATH_BYTES];
 };
 
@@ -175,6 +176,15 @@ struct library_db_counts {
     uint32_t favorite_albums;
     uint32_t favorite_artists;
 };
+
+struct library_catalog {
+    struct library_db_counts counts;
+    enum library_sort_mode album_sort_mode;
+    enum library_sort_mode artist_sort_mode;
+    enum library_sort_mode playlists_sort_mode;
+};
+
+void library_db_read_catalog(struct library_db *database, struct library_catalog *catalog);
 
 struct library_db_track_input {
     const char *path;

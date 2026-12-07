@@ -1183,6 +1183,102 @@ static void wait_for_library_scan_ready(struct app_runtime *runtime,
     TEST_ASSERT_TRUE(runtime->library_scan_finished_handled);
 }
 
+static pthread_t boot_test_thread;
+static atomic_bool hold_database_open;
+static atomic_bool database_open_entered;
+static struct library_db_scanner *boot_test_scanner;
+
+static int hold_boot_database(sqlite3 *database, char **error_message,
+                              const sqlite3_api_routines *extensions) {
+    (void)database;
+    (void)error_message;
+    (void)extensions;
+    atomic_store(&database_open_entered, true);
+    if (!pthread_equal(pthread_self(), boot_test_thread)) {
+        while (atomic_load(&hold_database_open) &&
+               !atomic_load(&boot_test_scanner->cancel_requested)) {
+            usleep(1000u);
+        }
+    }
+    return SQLITE_OK;
+}
+
+static void exercise_pending_catalog(bool remove_card) {
+    char directory[] = "/tmp/dialos-boot-open-XXXXXX";
+    TEST_ASSERT_TRUE(mkdtemp(directory) != NULL);
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    operations.library_dialos_directory = directory;
+    operations.library_music_root = directory;
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    advance_runtime_ticks(&runtime, &fake, 900u);
+    boot_test_thread = pthread_self();
+    boot_test_scanner = &runtime.library_scanner;
+    atomic_store(&hold_database_open, true);
+    atomic_store(&database_open_entered, false);
+    TEST_ASSERT_EQ_I32(SQLITE_OK, sqlite3_auto_extension((void (*)(void))hold_boot_database));
+    struct inbound_ipc_message aa24 = make_aa24_message(48u, 85u, 180u);
+    app_handle_ipc_message(&runtime, &aa24);
+    for (unsigned attempt = 0; attempt < 1000u && !atomic_load(&database_open_entered); attempt++) {
+        usleep(1000u);
+    }
+    uint32_t starting_frames = fake.present_count;
+    advance_runtime_ticks(&runtime, &fake, 100u);
+    bool pending = !runtime.library_db_open_ok && !runtime.library_scan_finished_handled;
+    if (remove_card) {
+        fake.hardware.sd_mounted = false;
+        struct inbound_ipc_message removal = {.kind = IPC_INBOUND_SDCARD_EVENT};
+        app_handle_ipc_message(&runtime, &removal);
+    }
+    atomic_store(&hold_database_open, false);
+    sqlite3_cancel_auto_extension((void (*)(void))hold_boot_database);
+    TEST_ASSERT_TRUE(atomic_load(&database_open_entered));
+    TEST_ASSERT_TRUE(pending);
+    TEST_ASSERT_TRUE(fake.present_count >= starting_frames + 5u);
+    if (remove_card) {
+        TEST_ASSERT_FALSE(runtime.library_scan_started);
+        TEST_ASSERT_FALSE(runtime.library_scanner.worker_running);
+        TEST_ASSERT_TRUE(runtime.library_db.handle == NULL);
+    } else {
+        wait_for_library_scan_ready(&runtime, &fake);
+        TEST_ASSERT_TRUE(runtime.library_db_open_ok);
+        TEST_ASSERT_EQ_U32(0u, runtime.home.telemetry.track_count);
+        TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "max_present_gap_us=") != NULL);
+    }
+    app_destroy(&runtime);
+    char database_path[256];
+    snprintf(database_path, sizeof(database_path), "%s/library.db", directory);
+    unlink(database_path);
+    rmdir(directory);
+}
+
+static void test_boot_presents_frames_during_database_open(void) {
+    exercise_pending_catalog(false);
+}
+
+static void test_card_removal_during_database_open(void) {
+    exercise_pending_catalog(true);
+}
+
+static void test_failed_boot_catalog_open_reaches_home(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    operations.library_dialos_directory = "/dev/null/dialos";
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    struct inbound_ipc_message aa24 = make_aa24_message(48u, 85u, 180u);
+    app_handle_ipc_message(&runtime, &aa24);
+    wait_for_library_scan_ready(&runtime, &fake);
+    advance_runtime_ticks(&runtime, &fake, 10000u);
+    TEST_ASSERT_FALSE(runtime.library_db_open_ok);
+    TEST_ASSERT_EQ_I32(UI_STATE_HOME, runtime.state);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "catalog opened=0") != NULL);
+    app_destroy(&runtime);
+}
+
 static void test_library_boot_scan_playback_and_sd_hotswap(void) {
     char base_directory[256];
     char music_directory[300];
@@ -2164,6 +2260,9 @@ void run_app_tests(void) {
     RUN_TEST(test_warning_tap_to_retry_recovery);
     RUN_TEST(test_boot_large_stall_delta_does_not_skip_signal_lock_and_handoff);
     RUN_TEST(test_persistent_event_and_performance_logging);
+    RUN_TEST(test_boot_presents_frames_during_database_open);
+    RUN_TEST(test_card_removal_during_database_open);
+    RUN_TEST(test_failed_boot_catalog_open_reaches_home);
     RUN_TEST(test_library_boot_scan_playback_and_sd_hotswap);
     RUN_TEST(test_boot_cover_precache_defers_past_wake_and_recovers_sd_flicker);
     RUN_TEST(test_warm_boot_delta_check_runs_in_boot_and_preserves_home_counts);

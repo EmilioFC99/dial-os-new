@@ -65,6 +65,15 @@ struct library_db_scan_telemetry {
     int32_t kernel_tz_end_minutes_west;
 };
 
+struct library_boot_catalog {
+    struct library_catalog catalog;
+    uint64_t database_open_ns;
+    uint64_t integrity_check_ns;
+    uint64_t catalog_read_ns;
+    uint64_t scan_start_ns;
+    bool opened;
+};
+
 struct library_db_scan_snapshot {
     enum library_db_scan_phase phase;
     uint32_t discovered_files;
@@ -76,11 +85,13 @@ struct library_db_scan_snapshot {
     bool ready;
     bool has_changes;
     struct library_db_scan_telemetry telemetry;
+    struct library_boot_catalog boot_catalog;
 };
 
 struct library_db_scanner {
     struct library_db *database;
     char root_path[256];
+    char database_directory[LIBRARY_DB_PATH_BYTES];
     char covers_directory[320];
 
     pthread_t worker_thread;
@@ -99,12 +110,16 @@ struct library_db_scanner {
     _Atomic bool cancel_requested;
 
     struct library_db_scan_telemetry telemetry;
+    struct library_boot_catalog boot_catalog;
 };
 
 void library_db_scanner_initialize(struct library_db_scanner *scanner);
 void library_db_scanner_destroy(struct library_db_scanner *scanner);
 bool library_db_scanner_start(struct library_db_scanner *scanner, struct library_db *database,
                               const char *music_root, const char *covers_directory);
+bool library_db_scanner_start_mount(struct library_db_scanner *scanner, struct library_db *database,
+                                    const char *music_root, const char *covers_directory,
+                                    const char *database_directory);
 void library_db_scanner_cancel(struct library_db_scanner *scanner);
 bool library_db_scanner_wait(struct library_db_scanner *scanner);
 void library_db_scanner_poll(struct library_db_scanner *scanner,

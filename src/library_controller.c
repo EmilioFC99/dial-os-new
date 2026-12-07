@@ -812,24 +812,18 @@ static void push_empty_view(struct library_controller *controller, enum library_
     controller->transition_progress = 0.0f;
 }
 
+void library_controller_apply_catalog(struct library_controller *controller,
+                                      const struct library_catalog *catalog) {
+    controller->counts = catalog->counts;
+    controller->album_sort_mode = catalog->album_sort_mode;
+    controller->artist_sort_mode = catalog->artist_sort_mode;
+    controller->playlists_sort_mode = catalog->playlists_sort_mode;
+}
+
 static void sync_cached_db_metadata(struct library_controller *controller) {
-    if (controller->database == NULL) {
-        memset(&controller->counts, 0, sizeof(controller->counts));
-        controller->album_sort_mode = LIBRARY_SORT_ALPHABETICAL;
-        controller->artist_sort_mode = LIBRARY_SORT_ALPHABETICAL;
-        controller->playlists_sort_mode = LIBRARY_SORT_ALPHABETICAL;
-        return;
-    }
-    (void)library_db_read_counts(controller->database, &controller->counts);
-    controller->album_sort_mode =
-        library_db_get_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_ALBUMS);
-    controller->artist_sort_mode =
-        library_db_get_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_ARTISTS);
-    controller->playlists_sort_mode =
-        library_db_get_sort_mode(controller->database, LIBRARY_DB_SORT_SCOPE_PLAYLISTS);
-    if (controller->playlists_sort_mode == LIBRARY_SORT_LIKED_FIRST) {
-        controller->playlists_sort_mode = LIBRARY_SORT_ALPHABETICAL;
-    }
+    struct library_catalog catalog = {0};
+    library_db_read_catalog(controller->database, &catalog);
+    library_controller_apply_catalog(controller, &catalog);
 }
 
 void library_controller_initialize(struct library_controller *controller,
