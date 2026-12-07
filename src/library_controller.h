@@ -411,6 +411,8 @@ void library_controller_destroy(struct library_controller *controller);
 void library_controller_stop_prefetch(struct library_controller *controller);
 void library_controller_flush_prefetch(struct library_controller *controller);
 void library_controller_reset_to_hub(struct library_controller *controller, bool reset_scroll);
+void library_controller_apply_catalog(struct library_controller *controller,
+                                      const struct library_catalog *catalog);
 void library_controller_refresh_catalog_views(struct library_controller *controller);
 void library_controller_set_active_playback(struct library_controller *controller,
                                             const char *track_path, bool is_playing);

@@ -1,4 +1,5 @@
 #include "app.h"
+#include "worker_clock.h"
 #include "crash_context.h"
 
 #include "constants.h"
@@ -345,15 +346,26 @@ static void set_ui_state(struct app_runtime *runtime, enum ui_screen_state next_
     }
 }
 
-static void render_boot_snapshot_frame(struct app_runtime *runtime) {
+static bool render_boot_snapshot_frame(struct app_runtime *runtime) {
     struct framebuffer_surface surface;
     if (!runtime->platform->display_acquire_surface(runtime->platform->context, &surface)) {
-        return;
+        return false;
     }
     struct boot_render_snapshot snapshot;
     boot_controller_get_snapshot(&runtime->boot, &snapshot);
     render_draw_boot_frame(&surface, &snapshot, runtime->appearance_mode);
-    runtime->platform->display_present_surface(runtime->platform->context);
+    if (!runtime->platform->display_present_surface(runtime->platform->context)) {
+        return false;
+    }
+    uint64_t presented_ns = runtime->platform->monotonic_ns(runtime->platform->context);
+    if (runtime->boot_catalog_timing_active && runtime->last_boot_presented_ns != 0u) {
+        uint64_t gap_ns = presented_ns - runtime->last_boot_presented_ns;
+        if (gap_ns > runtime->boot_catalog_max_gap_ns) {
+            runtime->boot_catalog_max_gap_ns = gap_ns;
+        }
+    }
+    runtime->last_boot_presented_ns = presented_ns;
+    return true;
 }
 
 static void flush_runtime_logs(struct app_runtime *runtime, bool sync_to_disk) {
@@ -940,6 +952,7 @@ static void execute_playback_effects(struct app_runtime *runtime,
 
 static void maybe_restore_playback_state(struct app_runtime *runtime, uint64_t now_ns) {
     if (!runtime->library_db_open_ok || !runtime->aa24_received ||
+        (runtime->library_scan_started && !runtime->library_scan_finished_handled) ||
         !runtime->boot_player_configured || runtime->playback_state_restored) {
         return;
     }
@@ -1317,13 +1330,17 @@ static const char *resolve_temp_directory(const struct app_runtime *runtime) {
 }
 
 static void sync_library_counts_to_home(struct app_runtime *runtime) {
-    struct library_db_counts counts;
-    memset(&counts, 0, sizeof(counts));
-    if (runtime->library_db_open_ok) {
-        (void)library_db_read_counts(&runtime->library_db, &counts);
+    runtime->home.telemetry.track_count = runtime->library.counts.tracks;
+    runtime->home.telemetry.album_count = runtime->library.counts.albums;
+}
+
+static void cancel_library_scan(struct app_runtime *runtime) {
+    library_db_scanner_cancel(&runtime->library_scanner);
+    /* Removal can precede the frame that accepts the worker's open database. */
+    if (!runtime->library_db_open_ok && runtime->library_db.handle != NULL) {
+        library_db_close(&runtime->library_db);
     }
-    runtime->home.telemetry.track_count = counts.tracks;
-    runtime->home.telemetry.album_count = counts.albums;
+    runtime->boot_catalog_timing_active = false;
 }
 
 static void begin_library_mount_sync(struct app_runtime *runtime) {
@@ -1333,7 +1350,7 @@ static void begin_library_mount_sync(struct app_runtime *runtime) {
 
     library_controller_stop_prefetch(&runtime->library);
     now_playing_media_clear(&runtime->now_playing_media);
-    library_db_scanner_cancel(&runtime->library_scanner);
+    cancel_library_scan(runtime);
     library_cover_cache_cancel_boot_precache(&runtime->library_covers);
     library_cover_cache_set_directory(&runtime->library_covers, covers_directory);
     if (runtime->library_db_open_ok) {
@@ -1342,47 +1359,38 @@ static void begin_library_mount_sync(struct app_runtime *runtime) {
         runtime->library_db_open_ok = false;
     }
 
-    runtime->library_db_open_ok = library_db_open(&runtime->library_db, dialos_directory);
-    if (runtime->library_db_open_ok) {
-        uint64_t now_nanoseconds = runtime->platform != NULL
-                              ? runtime->platform->monotonic_ns(runtime->platform->context)
-                              : 0ull;
-        library_controller_refresh_catalog_views(&runtime->library);
-        sync_library_counts_to_home(runtime);
-        maybe_restore_playback_state(runtime, now_nanoseconds);
-    }
-    runtime->library_scan_finished_handled = false;
-    runtime->boot_cover_precache_started = false;
-    runtime->library_scan_start_ns =
-        runtime->platform != NULL ? runtime->platform->monotonic_ns(runtime->platform->context)
-                                  : 0ull;
-    runtime->library_scan_started =
-        runtime->library_db_open_ok &&
-        library_db_scanner_start(&runtime->library_scanner, &runtime->library_db,
-                                 resolve_music_root(runtime), covers_directory);
-    if (!runtime->library_scan_started) {
-        runtime->library_scan_finished_handled = true;
-    }
-    if (runtime->state == UI_STATE_BOOT_ANIMATION || runtime->state == UI_STATE_WARNING) {
-        struct library_db_scan_snapshot scan_snapshot;
-        library_db_scanner_poll(&runtime->library_scanner, &scan_snapshot);
-        struct library_db_counts counts;
-        memset(&counts, 0, sizeof(counts));
+    bool booting = runtime->state == UI_STATE_BOOT_ANIMATION || runtime->state == UI_STATE_WARNING;
+    if (!booting) {
+        runtime->library_db_open_ok = library_db_open(&runtime->library_db, dialos_directory);
         if (runtime->library_db_open_ok) {
-            (void)library_db_read_counts(&runtime->library_db, &counts);
+            library_controller_refresh_catalog_views(&runtime->library);
+            sync_library_counts_to_home(runtime);
+            maybe_restore_playback_state(
+                runtime, runtime->platform->monotonic_ns(runtime->platform->context));
         }
-        bool scan_ready = !runtime->library_scan_started || scan_snapshot.ready;
-        boot_controller_update_library_scan(
-            &runtime->boot, (uint32_t)scan_snapshot.phase, scan_snapshot.discovered_files,
-            scan_snapshot.scanned_files, counts.albums, counts.tracks,
-            scan_snapshot.music_root_exists, scan_ready);
+    }
+    runtime->boot_cover_precache_started = false;
+    runtime->library_scan_started =
+        (booting || runtime->library_db_open_ok) &&
+        library_db_scanner_start_mount(&runtime->library_scanner, &runtime->library_db,
+                                       resolve_music_root(runtime), covers_directory,
+                                       booting ? dialos_directory : NULL);
+    runtime->library_scan_finished_handled = !runtime->library_scan_started;
+    if (booting) {
+        runtime->boot_catalog_timing_active = runtime->library_scan_started;
+        runtime->boot_catalog_max_gap_ns = 0u;
+        boot_controller_update_library_scan(&runtime->boot, LIB_DB_SCAN_IDLE, 0u, 0u,
+                                            0u, 0u, true, !runtime->library_scan_started);
     }
 }
 
 static void finish_library_scan_step(struct app_runtime *runtime) {
     library_db_scanner_wait(&runtime->library_scanner);
     runtime->library_scan_finished_handled = true;
-    if (runtime->library_db_open_ok && runtime->playback_state_restored &&
+    if (!runtime->library_db_open_ok) {
+        return;
+    }
+    if (runtime->playback_state_restored &&
         runtime->playback.has_active_track && !runtime->playback.ephemeral_active &&
         library_db_playback_queue_count(&runtime->library_db) > 0u) {
         bool became_ephemeral = false;
@@ -1425,7 +1433,7 @@ static void handle_sd_mount_transition(struct app_runtime *runtime) {
     } else {
         library_controller_stop_prefetch(&runtime->library);
         now_playing_media_clear(&runtime->now_playing_media);
-        library_db_scanner_cancel(&runtime->library_scanner);
+        cancel_library_scan(runtime);
         library_cover_cache_cancel_boot_precache(&runtime->library_covers);
         library_cover_cache_clear(&runtime->library_covers);
         if (runtime->library_db_open_ok) {
@@ -1437,6 +1445,9 @@ static void handle_sd_mount_transition(struct app_runtime *runtime) {
         runtime->library_scan_finished_handled = false;
         boot_controller_update_cover_precache(&runtime->boot, false, 0u, 0u);
         library_controller_reset_to_hub(&runtime->library, true);
+        memset(&runtime->library.counts, 0, sizeof(runtime->library.counts));
+        boot_controller_update_library_scan(&runtime->boot, LIB_DB_SCAN_IDLE, 0u, 0u,
+                                            0u, 0u, false, true);
         sync_library_counts_to_home(runtime);
     }
 }
@@ -1446,7 +1457,7 @@ void app_destroy(struct app_runtime *runtime) {
         return;
     }
     library_controller_stop_prefetch(&runtime->library);
-    library_db_scanner_cancel(&runtime->library_scanner);
+    cancel_library_scan(runtime);
     library_cover_cache_cancel_boot_precache(&runtime->library_covers);
     if (runtime->library_db_open_ok) {
         flush_playback_persistence(runtime);
@@ -1647,7 +1658,7 @@ void app_handle_ipc_message(struct app_runtime *runtime, const struct inbound_ip
                 }
                 if (message->playback_status.has_track_path) {
                     library_controller_set_active_playback(
-                        &runtime->library, message->playback_status.track_path,
+                        &runtime->library, NULL,
                         runtime->non_storage_playback_mode == HOME_PLAYBACK_PLAYING);
                 } else if (message->playback_status.has_state) {
                     runtime->library.is_playing =
@@ -2046,6 +2057,21 @@ static void schedule_next_frame(struct app_runtime *runtime, uint64_t tick_start
     }
 }
 
+static void log_boot_catalog_timing(struct app_runtime *runtime, uint64_t now_ns) {
+    struct library_db_scan_snapshot snapshot;
+    library_db_scanner_poll(&runtime->library_scanner, &snapshot);
+    const struct library_boot_catalog *catalog = &snapshot.boot_catalog;
+    logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_ns), "BOOT",
+                    "catalog opened=%u open_total_ms=%llu integrity_ms=%llu read_ms=%llu "
+                    "max_present_gap_us=%llu",
+                    catalog->opened ? 1u : 0u,
+                    (unsigned long long)(catalog->database_open_ns / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(catalog->integrity_check_ns / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(catalog->catalog_read_ns / NANOSECONDS_PER_MILLISECOND),
+                    (unsigned long long)(runtime->boot_catalog_max_gap_ns / NANOSECONDS_PER_MICROSECOND));
+    runtime->boot_catalog_timing_active = false;
+}
+
 void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
     if (runtime == NULL || runtime->platform == NULL || runtime->shutting_down) {
         return;
@@ -2074,36 +2100,40 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
             }
             runtime->last_boot_tick_ns = now_ns;
             if (runtime->hardware.sd_mounted && runtime->library_scan_started) {
-                struct library_db_scan_snapshot scan_snap;
-                library_db_scanner_poll(&runtime->library_scanner, &scan_snap);
+                struct library_db_scan_snapshot scan_snapshot;
+                library_db_scanner_poll(&runtime->library_scanner, &scan_snapshot);
+                if (scan_snapshot.boot_catalog.opened && !runtime->library_db_open_ok) {
+                    library_controller_apply_catalog(&runtime->library,
+                                                     &scan_snapshot.boot_catalog.catalog);
+                    sync_library_counts_to_home(runtime);
+                    runtime->library_db_open_ok = true;
+                }
                 struct library_db_counts counts = runtime->library.counts;
-                if (scan_snap.ready && !runtime->library_scan_finished_handled) {
+                if (scan_snapshot.ready && !runtime->library_scan_finished_handled) {
                     finish_library_scan_step(runtime);
-                    if (runtime->library_db_open_ok) {
-                        (void)library_db_read_counts(&runtime->library_db, &counts);
-                    }
+                    counts = runtime->library.counts;
                     uint64_t scan_end_ns =
                         runtime->platform->monotonic_ns(runtime->platform->context);
                     logger_log_line(
                         &runtime->logger, runtime_uptime_ms(runtime, scan_end_ns), "BOOT",
                         "scan_done ms=%llu tracks=%u albums=%u artists=%u genres=%u playlists=%u "
                         "added=%u updated=%u moved=%u removed=%u tz_start=%d tz_end=%d",
-                        (unsigned long long)elapsed_ms_since(scan_end_ns,
-                                                             runtime->library_scan_start_ns),
+                        (unsigned long long)elapsed_ms_since(worker_monotonic_ns(),
+                                                             scan_snapshot.boot_catalog.scan_start_ns),
                         (unsigned)counts.tracks, (unsigned)counts.albums,
                         (unsigned)counts.artists, (unsigned)counts.genres,
-                        (unsigned)counts.playlists, (unsigned)scan_snap.telemetry.added_count,
-                        (unsigned)scan_snap.telemetry.modified_count,
-                        (unsigned)(scan_snap.telemetry.moved_count +
-                                   scan_snap.telemetry.moved_edited_count),
-                        (unsigned)scan_snap.telemetry.deleted_count,
-                        (int)scan_snap.telemetry.kernel_tz_minutes_west,
-                        (int)scan_snap.telemetry.kernel_tz_end_minutes_west);
+                        (unsigned)counts.playlists, (unsigned)scan_snapshot.telemetry.added_count,
+                        (unsigned)scan_snapshot.telemetry.modified_count,
+                        (unsigned)(scan_snapshot.telemetry.moved_count +
+                                   scan_snapshot.telemetry.moved_edited_count),
+                        (unsigned)scan_snapshot.telemetry.deleted_count,
+                        (int)scan_snapshot.telemetry.kernel_tz_minutes_west,
+                        (int)scan_snapshot.telemetry.kernel_tz_end_minutes_west);
                 }
                 boot_controller_update_library_scan(
-                    &runtime->boot, (uint32_t)scan_snap.phase, scan_snap.discovered_files,
-                    scan_snap.scanned_files, counts.albums, counts.tracks,
-                    scan_snap.music_root_exists, scan_snap.ready);
+                    &runtime->boot, (uint32_t)scan_snapshot.phase, scan_snapshot.discovered_files,
+                    scan_snapshot.scanned_files, counts.albums, counts.tracks,
+                    scan_snapshot.music_root_exists, scan_snapshot.ready);
             }
             if (runtime->boot.phase == BOOT_PHASE_BUFFER && runtime->aa24_received) {
                 if (!runtime->hardware.sd_mounted) {
@@ -2141,7 +2171,7 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
                     }
                 } else {
                     runtime->boot_sd_missing_since_ns = 0ull;
-                    if (runtime->library_scan_finished_handled) {
+                    if (runtime->library_db_open_ok && runtime->library_scan_finished_handled) {
                         if (!runtime->boot_cover_precache_started) {
                             runtime->boot_cover_precache_started = true;
                             runtime->cover_precache_start_ns = now_ns;
@@ -2252,8 +2282,12 @@ void app_handle_tick(struct app_runtime *runtime, uint64_t now_ns) {
             }
 
             uint64_t frame_start_ns = runtime->platform->monotonic_ns(runtime->platform->context);
-            render_boot_snapshot_frame(runtime);
+            bool presented = render_boot_snapshot_frame(runtime);
             uint64_t frame_end_ns = runtime->platform->monotonic_ns(runtime->platform->context);
+            if (presented && runtime->boot_catalog_timing_active &&
+                (runtime->library_db_open_ok || runtime->library_scan_finished_handled)) {
+                log_boot_catalog_timing(runtime, frame_end_ns);
+            }
             uint32_t frame_ms = (uint32_t)elapsed_ms_since(frame_end_ns, frame_start_ns);
             if (frame_ms > runtime->max_frame_ms) {
                 runtime->max_frame_ms = frame_ms;

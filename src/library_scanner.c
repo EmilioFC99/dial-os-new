@@ -1,6 +1,7 @@
 #include "library_scanner.h"
 
 #include "library_db.h"
+#include "worker_clock.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -12,6 +13,7 @@
 #include <sys/time.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <sched.h>
 #endif
 #include <time.h>
 #include <unistd.h>
@@ -1510,8 +1512,38 @@ static void free_scanner_work_state(struct scanner_work_state *state) {
     free(state->discovered_m3u);
 }
 
+static bool prepare_boot_catalog(struct library_db_scanner *scanner) {
+    struct library_boot_catalog boot_catalog = {0};
+    uint64_t open_start_ns = worker_monotonic_ns();
+    boot_catalog.opened = library_db_open(scanner->database, scanner->database_directory);
+    uint64_t catalog_start_ns = worker_monotonic_ns();
+    boot_catalog.database_open_ns = catalog_start_ns - open_start_ns;
+    boot_catalog.integrity_check_ns = scanner->database->integrity_check_ns;
+    if (boot_catalog.opened) {
+        library_db_read_catalog(scanner->database, &boot_catalog.catalog);
+        boot_catalog.catalog_read_ns = worker_monotonic_ns() - catalog_start_ns;
+    }
+    boot_catalog.scan_start_ns = worker_monotonic_ns();
+    pthread_mutex_lock(&scanner->snapshot_mutex);
+    scanner->boot_catalog = boot_catalog;
+    pthread_mutex_unlock(&scanner->snapshot_mutex);
+    return boot_catalog.opened;
+}
+
 static void *db_scanner_worker_main(void *argument) {
     struct library_db_scanner *scanner = (struct library_db_scanner *)argument;
+#if defined(__linux__)
+    cpu_set_t worker_cores;
+    CPU_ZERO(&worker_cores);
+    CPU_SET(1, &worker_cores);
+    (void)pthread_setaffinity_np(pthread_self(), sizeof(worker_cores), &worker_cores);
+#endif
+    if (scanner->database_directory[0] != '\0' &&
+        (!prepare_boot_catalog(scanner) || atomic_load(&scanner->cancel_requested))) {
+        atomic_store(&scanner->atomic_phase, LIB_DB_SCAN_READY);
+        atomic_store(&scanner->atomic_ready, true);
+        return NULL;
+    }
     struct library_db_scan_telemetry telemetry;
     memset(&telemetry, 0, sizeof(telemetry));
     telemetry.kernel_tz_minutes_west = read_kernel_tz_minutes_west();
@@ -1842,11 +1874,21 @@ void library_db_scanner_destroy(struct library_db_scanner *scanner) {
 
 bool library_db_scanner_start(struct library_db_scanner *scanner, struct library_db *database,
                               const char *music_root, const char *covers_directory) {
+    return library_db_scanner_start_mount(scanner, database, music_root, covers_directory, NULL);
+}
+
+bool library_db_scanner_start_mount(struct library_db_scanner *scanner, struct library_db *database,
+                                    const char *music_root, const char *covers_directory,
+                                    const char *database_directory) {
     if (scanner == NULL || database == NULL || music_root == NULL) {
         return false;
     }
     library_db_scanner_cancel(scanner);
     scanner->database = database;
+    memset(&scanner->boot_catalog, 0, sizeof(scanner->boot_catalog));
+    copy_string_bounded(scanner->database_directory, sizeof(scanner->database_directory),
+                        database_directory != NULL ? database_directory : "",
+                        sizeof(scanner->database_directory) - 1u);
     copy_string_bounded(scanner->root_path, sizeof(scanner->root_path), music_root,
                         sizeof(scanner->root_path) - 1u);
     copy_string_bounded(scanner->covers_directory, sizeof(scanner->covers_directory),
@@ -1904,5 +1946,6 @@ void library_db_scanner_poll(struct library_db_scanner *scanner,
     snapshot_out->has_changes = atomic_load(&scanner->atomic_has_changes);
     pthread_mutex_lock(&scanner->snapshot_mutex);
     snapshot_out->telemetry = scanner->telemetry;
+    snapshot_out->boot_catalog = scanner->boot_catalog;
     pthread_mutex_unlock(&scanner->snapshot_mutex);
 }

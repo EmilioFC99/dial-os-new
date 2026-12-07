@@ -1,5 +1,6 @@
 #include "library_cover_cache.h"
 
+#include "worker_clock.h"
 #include "jpeg_fast_thumb.h"
 #include "library_db.h"
 
@@ -805,14 +806,6 @@ bool library_cover_cache_request_from_db(struct library_cover_cache *cache,
     request->data_offset = job.data_offset;
     request->data_length = job.data_length;
     return true;
-}
-
-static uint64_t worker_monotonic_ns(void) {
-    struct timespec timestamp;
-    if (clock_gettime(CLOCK_MONOTONIC, &timestamp) != 0) {
-        return 0ull;
-    }
-    return (uint64_t)timestamp.tv_sec * 1000000000ull + (uint64_t)timestamp.tv_nsec;
 }
 
 static void *precache_worker_main(void *argument) {
