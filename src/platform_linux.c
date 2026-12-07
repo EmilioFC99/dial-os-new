@@ -1,4 +1,5 @@
 #include "platform_linux.h"
+#include "crash_context.h"
 
 #include "app.h"
 #include "constants.h"
@@ -18,6 +19,7 @@
 #include <sys/prctl.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <ucontext.h>
@@ -237,6 +239,8 @@ static void run_child_command_wait(const char *executable_path, char *const argv
 }
 
 static void fatal_signal_handler(int signal_number, siginfo_t *signal_info, void *raw_context) {
+    struct crash_context_marker active_marker = crash_context_current();
+    uint32_t fault_thread_id = (uint32_t)syscall(SYS_gettid);
     uint64_t fault_address = 0ull;
     if (signal_info != NULL) {
         fault_address = (uint64_t)(uintptr_t)signal_info->si_addr;
@@ -266,6 +270,9 @@ static void fatal_signal_handler(int signal_number, siginfo_t *signal_info, void
         .uptime_ms = uptime_ms,
         .ui_state = (int32_t)crash_ui_state_mirror,
         .crash_count = new_crash_count,
+        .operation_id = crash_context_operation_id(active_marker),
+        .query_id = crash_context_query_id(active_marker),
+        .thread_id = fault_thread_id,
     };
 
     bool sd_mounted = is_sdcard_mounted();

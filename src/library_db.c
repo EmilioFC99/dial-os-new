@@ -1,4 +1,5 @@
 #include "library_db.h"
+#include "crash_context.h"
 
 #include "sqlite3.h"
 
@@ -21,6 +22,94 @@
 #define SORT_KEY_BYTES 128u
 #define GENRE_TOKEN_BYTES 64u
 #define SQL_STATEMENT_BYTES 1024u
+static _Thread_local sqlite3_stmt *diagnostic_cached_statement;
+static _Thread_local uint32_t diagnostic_cached_query_id;
+
+/* Hash SQL templates once per prepare/exec/cache miss; bound values never enter the ID. */
+static uint32_t diagnostic_query_identifier(const char *query_template) {
+    uint32_t query_hash = 2166136261u;
+    if (query_template == NULL) {
+        return 0u;
+    }
+    for (const unsigned char *query_character = (const unsigned char *)query_template;
+         *query_character != '\0'; query_character++) {
+        query_hash = (query_hash ^ *query_character) * 16777619u;
+    }
+    query_hash &= CRASH_QUERY_ID_MASK;
+    return query_hash == 0u ? 1u : query_hash;
+}
+
+static int diagnostic_sqlite_prepare_v2(uint32_t operation_id, sqlite3 *database_handle,
+                                        const char *query_template, int query_bytes,
+                                        sqlite3_stmt **statement_out, const char **tail_out) {
+    uint32_t query_id = diagnostic_query_identifier(query_template);
+    struct crash_context_marker previous_marker =
+        crash_context_enter(operation_id, query_id);
+    int status = sqlite3_prepare_v2(database_handle, query_template, query_bytes, statement_out,
+                                    tail_out);
+    if (status == SQLITE_OK && statement_out != NULL) {
+        diagnostic_cached_statement = *statement_out;
+        diagnostic_cached_query_id = query_id;
+    }
+    crash_context_restore(previous_marker);
+    return status;
+}
+
+static int diagnostic_sqlite_step(uint32_t operation_id, sqlite3_stmt *statement) {
+    uint32_t query_id = 0u;
+    if (statement != NULL) {
+        if (diagnostic_cached_statement == statement) {
+            query_id = diagnostic_cached_query_id;
+        } else {
+            query_id = diagnostic_query_identifier(sqlite3_sql(statement));
+            diagnostic_cached_statement = statement;
+            diagnostic_cached_query_id = query_id;
+        }
+    }
+    struct crash_context_marker previous_marker =
+        crash_context_enter(operation_id, query_id);
+    int status = sqlite3_step(statement);
+    crash_context_restore(previous_marker);
+    return status;
+}
+
+static int diagnostic_sqlite_finalize(uint32_t operation_id, sqlite3_stmt *statement) {
+    uint32_t query_id = 0u;
+    if (diagnostic_cached_statement == statement) {
+        query_id = diagnostic_cached_query_id;
+        diagnostic_cached_statement = NULL;
+        diagnostic_cached_query_id = 0u;
+    } else if (statement != NULL) {
+        query_id = diagnostic_query_identifier(sqlite3_sql(statement));
+    }
+    struct crash_context_marker previous_marker =
+        crash_context_enter(operation_id, query_id);
+    int status = sqlite3_finalize(statement);
+    crash_context_restore(previous_marker);
+    return status;
+}
+
+static int diagnostic_sqlite_exec(uint32_t operation_id, sqlite3 *database_handle,
+                                  const char *query_batch,
+                                  int (*callback)(void *, int, char **, char **),
+                                  void *callback_context, char **error_message) {
+    uint32_t query_id = diagnostic_query_identifier(query_batch);
+    struct crash_context_marker previous_marker =
+        crash_context_enter(operation_id, query_id);
+    int status = sqlite3_exec(database_handle, query_batch, callback, callback_context,
+                              error_message);
+    crash_context_restore(previous_marker);
+    return status;
+}
+
+#define sqlite3_prepare_v2(database_handle, query_template, query_bytes, statement_out, tail_out) \
+    diagnostic_sqlite_prepare_v2(__LINE__, database_handle, query_template, query_bytes, \
+                                 statement_out, tail_out)
+#define sqlite3_step(statement) diagnostic_sqlite_step(__LINE__, statement)
+#define sqlite3_finalize(statement) diagnostic_sqlite_finalize(__LINE__, statement)
+#define sqlite3_exec(database_handle, query_batch, callback, callback_context, error_message) \
+    diagnostic_sqlite_exec(__LINE__, database_handle, query_batch, callback, callback_context, \
+                           error_message)
 
 static char ascii_tolower_char(char character) {
     if (character >= 'A' && character <= 'Z') {
@@ -173,9 +262,13 @@ static uint64_t hash_two_part_uid(const char *prefix, const char *first, const c
     return library_fnv1a_64(seed);
 }
 
-static bool execute_sql(sqlite3 *handle, const char *sql) {
-    return sqlite3_exec(handle, sql, NULL, NULL, NULL) == SQLITE_OK;
+static bool execute_sql_at_site(uint32_t operation_id, sqlite3 *handle,
+                                const char *query_batch) {
+    return diagnostic_sqlite_exec(operation_id, handle, query_batch, NULL, NULL, NULL) ==
+           SQLITE_OK;
 }
+
+#define execute_sql(handle, query_batch) execute_sql_at_site(__LINE__, handle, query_batch)
 
 static bool configure_pragmas(sqlite3 *handle) {
     char pragma_cache[64];
@@ -190,6 +283,7 @@ static bool configure_pragmas(sqlite3 *handle) {
     sqlite3_busy_timeout(handle, LIBRARY_DB_BUSY_TIMEOUT_MS);
     return true;
 }
+
 
 static bool verify_quick_check(sqlite3 *handle) {
     sqlite3_stmt *statement = NULL;
@@ -1040,10 +1134,12 @@ void library_db_for_each_track_stamp(struct library_db *database,
     pthread_mutex_unlock(&database->mutex);
 }
 
-static uint32_t query_single_count(sqlite3 *handle, const char *sql) {
+static uint32_t query_single_count_at_site(uint32_t operation_id, sqlite3 *handle,
+                                           const char *query_template) {
     sqlite3_stmt *statement = NULL;
     uint32_t count = 0u;
-    if (sqlite3_prepare_v2(handle, sql, -1, &statement, NULL) == SQLITE_OK) {
+    if (diagnostic_sqlite_prepare_v2(operation_id, handle, query_template, -1, &statement,
+                                     NULL) == SQLITE_OK) {
         if (sqlite3_step(statement) == SQLITE_ROW) {
             count = (uint32_t)sqlite3_column_int64(statement, 0);
         }
@@ -1051,6 +1147,9 @@ static uint32_t query_single_count(sqlite3 *handle, const char *sql) {
     }
     return count;
 }
+
+#define query_single_count(handle, query_template) \
+    query_single_count_at_site(__LINE__, handle, query_template)
 
 bool library_db_read_counts(struct library_db *database, struct library_db_counts *counts_out) {
     if (database == NULL || database->handle == NULL || counts_out == NULL) {
@@ -3583,3 +3682,7 @@ bool library_db_load_playback_state(struct library_db *database,
     pthread_mutex_unlock(&database->mutex);
     return true;
 }
+
+#if __LINE__ > 4095
+#error "library_db.c diagnostic operation IDs require a 12-bit source line"
+#endif

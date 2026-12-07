@@ -28,6 +28,9 @@ struct crash_record {
     uint64_t uptime_ms;
     int32_t ui_state;
     uint32_t crash_count;
+    uint32_t operation_id;
+    uint32_t query_id;
+    uint32_t thread_id;
 };
 
 enum ui_screen_state {

@@ -1,10 +1,14 @@
 #include "test_runner.h"
 
 #include "app.h"
+#include "crash_context.h"
+#include "sqlite3.h"
 #include "constants.h"
 #include "render_home.h"
 
 #include <stdio.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -275,15 +279,129 @@ static struct inbound_ipc_message make_aa24_message(uint8_t volume, uint8_t max_
     return message;
 }
 
+static volatile sig_atomic_t signal_operation_id;
+static volatile sig_atomic_t signal_query_id;
+
+static void capture_diagnostic_signal(int signal_number) {
+    (void)signal_number;
+    struct crash_context_marker marker = crash_context_current();
+    signal_operation_id = (sig_atomic_t)crash_context_operation_id(marker);
+    signal_query_id = (sig_atomic_t)crash_context_query_id(marker);
+}
+
+static void *capture_thread_diagnostic_context(void *argument) {
+    struct crash_context_marker *captured_marker = (struct crash_context_marker *)argument;
+    struct crash_context_marker previous_marker = crash_context_enter(91u, 92u);
+    *captured_marker = crash_context_current();
+    crash_context_restore(previous_marker);
+    return NULL;
+}
+
+static int capture_diagnostic_context_during_sqlite(void *context) {
+    bool *signal_raised = (bool *)context;
+    if (!*signal_raised) {
+        *signal_raised = true;
+        (void)raise(SIGUSR1);
+    }
+    return 0;
+}
+
+static void test_crash_context_lifecycle(void) {
+    struct crash_context_marker unknown_marker = crash_context_current();
+    TEST_ASSERT_EQ_U32(0u, crash_context_operation_id(unknown_marker));
+    TEST_ASSERT_EQ_U32(0u, crash_context_query_id(unknown_marker));
+
+    struct crash_context_marker initial_marker = crash_context_enter(12u, 34u);
+    struct crash_context_marker active_marker = crash_context_current();
+    TEST_ASSERT_EQ_U32(12u, crash_context_operation_id(active_marker));
+    TEST_ASSERT_EQ_U32(34u, crash_context_query_id(active_marker));
+    struct sigaction signal_action;
+    memset(&signal_action, 0, sizeof(signal_action));
+    signal_action.sa_handler = capture_diagnostic_signal;
+    sigemptyset(&signal_action.sa_mask);
+    (void)sigaction(SIGUSR1, &signal_action, NULL);
+    signal_operation_id = 0;
+    signal_query_id = 0;
+    (void)raise(SIGUSR1);
+    TEST_ASSERT_EQ_U32(12u, (uint32_t)signal_operation_id);
+    TEST_ASSERT_EQ_U32(34u, (uint32_t)signal_query_id);
+
+    struct crash_context_marker nested_marker = crash_context_enter(56u, 78u);
+    crash_context_restore(nested_marker);
+    active_marker = crash_context_current();
+    TEST_ASSERT_EQ_U32(12u, crash_context_operation_id(active_marker));
+    TEST_ASSERT_EQ_U32(34u, crash_context_query_id(active_marker));
+
+    struct crash_context_marker worker_marker = {0};
+    pthread_t worker_thread;
+    TEST_ASSERT_EQ_I32(0, pthread_create(&worker_thread, NULL,
+                                         capture_thread_diagnostic_context,
+                                         &worker_marker));
+    TEST_ASSERT_EQ_I32(0, pthread_join(worker_thread, NULL));
+    TEST_ASSERT_EQ_U32(91u, crash_context_operation_id(worker_marker));
+    TEST_ASSERT_EQ_U32(92u, crash_context_query_id(worker_marker));
+    active_marker = crash_context_current();
+    TEST_ASSERT_EQ_U32(12u, crash_context_operation_id(active_marker));
+    TEST_ASSERT_EQ_U32(34u, crash_context_query_id(active_marker));
+
+    crash_context_restore(initial_marker);
+    unknown_marker = crash_context_current();
+    TEST_ASSERT_EQ_U32(0u, crash_context_operation_id(unknown_marker));
+    TEST_ASSERT_EQ_U32(0u, crash_context_query_id(unknown_marker));
+}
+
+static void test_sqlite_crash_context_during_step(void) {
+    char temp_template[] = "/tmp/dialos_sqlite_context_XXXXXX";
+    char *temp_directory = mkdtemp(temp_template);
+    TEST_ASSERT_TRUE(temp_directory != NULL);
+    struct library_db database;
+    TEST_ASSERT_TRUE(library_db_open(&database, temp_directory));
+
+    struct sigaction signal_action;
+    memset(&signal_action, 0, sizeof(signal_action));
+    signal_action.sa_handler = capture_diagnostic_signal;
+    sigemptyset(&signal_action.sa_mask);
+    (void)sigaction(SIGUSR1, &signal_action, NULL);
+    signal_operation_id = 0;
+    signal_query_id = 0;
+    bool signal_raised = false;
+    sqlite3_progress_handler(database.handle, 1, capture_diagnostic_context_during_sqlite,
+                             &signal_raised);
+    struct library_db_counts counts;
+    memset(&counts, 0, sizeof(counts));
+    TEST_ASSERT_TRUE(library_db_read_counts(&database, &counts));
+    sqlite3_progress_handler(database.handle, 0, NULL, NULL);
+    TEST_ASSERT_TRUE(signal_raised);
+    TEST_ASSERT_TRUE(signal_operation_id > 0);
+    TEST_ASSERT_TRUE(signal_query_id > 0);
+    TEST_ASSERT_TRUE(signal_operation_id < 4096);
+    TEST_ASSERT_TRUE((uint32_t)signal_query_id <= CRASH_QUERY_ID_MASK);
+    printf("  SQLITE signal_context operation_id=%d query_id=%d\n",
+           (int)signal_operation_id, (int)signal_query_id);
+    struct crash_context_marker completed_marker = crash_context_current();
+    TEST_ASSERT_EQ_U32(0u, crash_context_operation_id(completed_marker));
+    TEST_ASSERT_EQ_U32(0u, crash_context_query_id(completed_marker));
+    char database_path[320];
+    snprintf(database_path, sizeof(database_path), "%s/library.db", temp_directory);
+    library_db_close(&database);
+    unlink(database_path);
+    rmdir(temp_directory);
+}
+
 static void test_crash_formatting_and_count_parsing(void) {
-    struct crash_record record = {11, 0x0u, 0x00401234ull, 0x00401000ull, 4210ull, 0, 2u};
+    struct crash_record record = {.signal_number = 11, .fault_address = 0x0u,
+                                  .program_counter = 0x00401234ull,
+                                  .return_address = 0x00401000ull, .uptime_ms = 4210ull,
+                                  .ui_state = 0, .crash_count = 2u,
+                                  .operation_id = 37u, .query_id = 913u, .thread_id = 28u};
     char buffer[CRASH_LOG_BUFFER_BYTES];
     size_t written = crash_format_record(&record, buffer, sizeof(buffer));
 
     TEST_ASSERT_TRUE(written > 0u);
     TEST_ASSERT_EQ_STR(
         "signal=11\nsi_addr=0x00000000\npc=0x00401234\nra=0x00401000\n"
-        "uptime_ms=4210\nui_state=0\ncrash_count=2\n",
+        "uptime_ms=4210\nui_state=0\ncrash_count=2\noperation_id=37\nquery_id=913\n"
+        "thread_id=28\n",
         buffer);
 
     /* Truncation check */
@@ -326,7 +444,9 @@ static void test_crash_atomic_files_and_readonly_fallback(void) {
     TEST_ASSERT_EQ_U32(2u, crash_increment_count_file(count_path, count_temp));
     TEST_ASSERT_EQ_U32(3u, crash_increment_count_file(count_path, count_temp));
 
-    struct crash_record record = {11, 0x10ull, 0x20ull, 0x30ull, 500ull, 2, 3u};
+    struct crash_record record = {.signal_number = 11, .fault_address = 0x10ull,
+                                  .program_counter = 0x20ull, .return_address = 0x30ull,
+                                  .uptime_ms = 500ull, .ui_state = 2, .crash_count = 3u};
     /* Unmounted SD skips cleanly */
     TEST_ASSERT_FALSE(crash_write_log_atomic(&record, false, log_dir, log_temp, log_final));
     /* Mounted SD writes atomically */
@@ -352,14 +472,16 @@ static void test_crash_atomic_files_and_readonly_fallback(void) {
 }
 
 static void test_crash_log_line_formatting_and_append(void) {
-    struct crash_record record = {11, 0x10ull, 0x20ull, 0x30ull, 500ull, 2, 3u};
+    struct crash_record record = {.signal_number = 11, .fault_address = 0x10ull,
+                                  .program_counter = 0x20ull, .return_address = 0x30ull,
+                                  .uptime_ms = 500ull, .ui_state = 2, .crash_count = 3u};
 
     char line_buffer[CRASH_LOG_BUFFER_BYTES];
     size_t line_length = crash_format_log_line(&record, line_buffer, sizeof(line_buffer));
     TEST_ASSERT_TRUE(line_length > 0u);
     TEST_ASSERT_EQ_STR(
         "[500ms] CRASH signal=11 si_addr=0x00000010 pc=0x00000020 ra=0x00000030 "
-        "ui_state=2 crash_count=3\n",
+        "ui_state=2 crash_count=3 operation_id=0 query_id=0 thread_id=0\n",
         line_buffer);
     TEST_ASSERT_EQ_U32(0u, (uint32_t)crash_format_log_line(NULL, line_buffer, sizeof(line_buffer)));
     TEST_ASSERT_EQ_U32(0u, (uint32_t)crash_format_log_line(&record, NULL, sizeof(line_buffer)));
@@ -397,7 +519,7 @@ static void test_crash_log_line_formatting_and_append(void) {
     TEST_ASSERT_TRUE(
         strstr(contents,
                "[500ms] CRASH signal=11 si_addr=0x00000010 pc=0x00000020 ra=0x00000030 "
-               "ui_state=2 crash_count=3\n") != NULL);
+               "ui_state=2 crash_count=3 operation_id=0 query_id=0 thread_id=0\n") != NULL);
 
     unlink(log_path);
     rmdir(log_dir);
@@ -1952,6 +2074,8 @@ static void test_quick_seek_prefetch_survives_viewport_handoff(void) {
 void run_app_tests(void) {
     RUN_TEST(test_boot_frame_overrun_resumes_without_extra_sleep);
     printf("Suite: app\n");
+    RUN_TEST(test_crash_context_lifecycle);
+    RUN_TEST(test_sqlite_crash_context_during_step);
     RUN_TEST(test_crash_formatting_and_count_parsing);
     RUN_TEST(test_crash_atomic_files_and_readonly_fallback);
     RUN_TEST(test_crash_log_line_formatting_and_append);

@@ -1,4 +1,5 @@
 #include "app.h"
+#include "crash_context.h"
 
 #include "constants.h"
 #include "render_home.h"
@@ -132,6 +133,12 @@ size_t crash_format_record(const struct crash_record *record,
     offset = append_decimal_i32(output_buffer, buffer_capacity, offset, record->ui_state);
     offset = append_literal(output_buffer, buffer_capacity, offset, "\ncrash_count=");
     offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->crash_count);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "\noperation_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->operation_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "\nquery_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->query_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, "\nthread_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->thread_id);
     offset = append_literal(output_buffer, buffer_capacity, offset, "\n");
     return offset;
 }
@@ -283,6 +290,12 @@ size_t crash_format_log_line(const struct crash_record *record,
     offset = append_decimal_i32(output_buffer, buffer_capacity, offset, record->ui_state);
     offset = append_literal(output_buffer, buffer_capacity, offset, " crash_count=");
     offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->crash_count);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " operation_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->operation_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " query_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->query_id);
+    offset = append_literal(output_buffer, buffer_capacity, offset, " thread_id=");
+    offset = append_decimal_u64(output_buffer, buffer_capacity, offset, record->thread_id);
     offset = append_literal(output_buffer, buffer_capacity, offset, "\n");
     return offset;
 }
