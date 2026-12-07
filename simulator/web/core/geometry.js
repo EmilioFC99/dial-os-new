@@ -14,6 +14,14 @@ export const REGISTRATION_MARK_RADIUS_PX = 136;
 export const FULL_CIRCLE_RADIANS = Math.PI * 2;
 export const TOP_ANGLE_RADIANS = -Math.PI / 2;
 export const MILLISECONDS_PER_SECOND = 1000;
+export const RIM_START_MIN_RADIUS_PX = 112;
+export const RIM_ENGAGE_MIN_RADIUS_PX = 94;
+export const RIM_ENGAGE_MIN_ANGLE_DELTA = 0.03;
+
+export function normalizeAngleDelta(nextAngle, previousAngle) {
+  return Math.atan2(Math.sin(nextAngle - previousAngle), Math.cos(nextAngle - previousAngle));
+}
+
 const SECONDS_PER_MINUTE = 60;
 
 const INTEGER_COUNT_FORMATTER = new Intl.NumberFormat("en-US");

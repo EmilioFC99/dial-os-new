@@ -5,6 +5,10 @@
 
 import {
   DISPLAY_CENTER_PX,
+  RIM_START_MIN_RADIUS_PX,
+  RIM_ENGAGE_MIN_RADIUS_PX,
+  RIM_ENGAGE_MIN_ANGLE_DELTA,
+  normalizeAngleDelta,
   clamp,
   easeInOutCubic,
   easeOutExpo,
@@ -335,6 +339,7 @@ export function createHomeController() {
   let pointerStartY = 0;
   let pointerLastX = 0;
   let pointerVelocityX = 0;
+  let pointerAngle = 0;
   let pointerStartScroll = 0;
   let pointerMovedDistance = 0;
 
@@ -413,7 +418,7 @@ export function createHomeController() {
       );
     }
 
-    if (!pointerActive || pointerMode !== "carousel") {
+    if (!pointerActive || pointerMode === "back-swipe") {
       const snapFollow = 1 - Math.exp(-CAROUSEL_SNAP_SPRING_RATE * deltaSeconds);
       scrollPosition = lerp(scrollPosition, targetSlot, snapFollow);
       if (Math.abs(scrollPosition - targetSlot) < CAROUSEL_SNAP_SETTLE_EPSILON) {
@@ -608,7 +613,16 @@ export function createHomeController() {
     pointerVelocityX = 0;
     pointerStartScroll = scrollPosition;
     pointerMovedDistance = 0;
-    pointerMode = launchTarget === 1 ? "back-swipe" : "carousel";
+    const offsetX = pointX - DISPLAY_CENTER_PX;
+    const offsetY = pointY - DISPLAY_CENTER_PX;
+    if (launchTarget === 1) {
+      pointerMode = "back-swipe";
+    } else if (Math.hypot(offsetX, offsetY) >= RIM_START_MIN_RADIUS_PX) {
+      pointerMode = "rim-pending";
+      pointerAngle = Math.atan2(offsetY, offsetX);
+    } else {
+      pointerMode = "carousel";
+    }
   }
 
   /**
@@ -629,6 +643,22 @@ export function createHomeController() {
     pointerVelocityX = stepX;
     pointerLastX = pointX;
 
+    if (pointerMode === "rim-pending" || pointerMode === "rim-scroll") {
+      const offsetX = pointX - DISPLAY_CENTER_PX;
+      const offsetY = pointY - DISPLAY_CENTER_PX;
+      const angle = Math.atan2(offsetY, offsetX);
+      const sweep = normalizeAngleDelta(angle, pointerAngle);
+      if (pointerMode === "rim-pending" && pointerMovedDistance >= HOME_CONSTANTS.TAP_DRIFT_LIMIT_PX) {
+        const followsRim = Math.hypot(offsetX, offsetY) >= RIM_ENGAGE_MIN_RADIUS_PX &&
+          Math.abs(sweep) > RIM_ENGAGE_MIN_ANGLE_DELTA;
+        pointerMode = followsRim ? "rim-scroll" : "carousel";
+      }
+      if (pointerMode === "rim-scroll") {
+        scrollPosition += sweep * Math.max(0, HOME_APPS.length - 1) / Math.PI;
+        focusedSlot = Math.round(scrollPosition);
+        pointerAngle = angle;
+      }
+    }
     if (pointerMode === "carousel") {
       scrollPosition = pointerStartScroll - deltaX / HOME_CONSTANTS.DRAG_PIXELS_PER_DETENT;
     } else if (pointerMode === "back-swipe") {
@@ -651,6 +681,10 @@ export function createHomeController() {
 
     const releaseX = Number.isFinite(pointX) ? pointX : pointerLastX;
     const releaseY = Number.isFinite(pointY) ? pointY : pointerStartY;
+    if ((pointerMode === "rim-scroll" || pointerMode === "rim-pending") &&
+        Number.isFinite(pointX) && Number.isFinite(pointY)) {
+      handlePointerMove(pointX, pointY);
+    }
     const finalDistance = Math.hypot(releaseX - pointerStartX, releaseY - pointerStartY);
     const movedDistance = Math.max(pointerMovedDistance, finalDistance);
     const wasTap = movedDistance < HOME_CONSTANTS.TAP_DRIFT_LIMIT_PX;
@@ -658,6 +692,11 @@ export function createHomeController() {
     const activeMode = pointerMode;
     const releaseVelocityX = pointerVelocityX;
     clearPointerState();
+
+    if (activeMode === "rim-scroll") {
+      selectSlot(Math.round(scrollPosition));
+      return;
+    }
 
     if (activeMode === "back-swipe") {
       if (backSwipeProgress >= HOME_CONSTANTS.BACK_SWIPE_COMMIT_THRESHOLD) {

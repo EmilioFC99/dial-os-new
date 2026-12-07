@@ -1,6 +1,7 @@
 #include "test_runner.h"
 
 #include "home_screen.h"
+#include "render_primitives.h"
 #include "constants.h"
 
 #include <math.h>
@@ -262,8 +263,52 @@ static void test_home_rolling_sphere_motion_and_detent_flash(void) {
     home_controller_get_snapshot(&controller, APPEARANCE_MODE_DARK, NULL);
 }
 
+static void test_home_continuous_rim_scroll(void) {
+    struct home_controller controller;
+    home_controller_initialize(&controller);
+    struct touch_event touch = {TOUCH_EVENT_DOWN, SCREEN_CENTER_X + 150, SCREEN_CENTER_Y, 1000};
+    home_controller_handle_touch(&controller, &touch);
+
+    /* Two full turns forward, then reverse past the starting point without lifting. */
+    for (int32_t sample = 1; sample <= 290; sample++) {
+        int32_t angle_steps = sample <= 96 ? sample : 192 - sample;
+        float angle = (float)angle_steps * FULL_CIRCLE_RADIANS / 48.0f;
+        touch.kind = TOUCH_EVENT_MOVE;
+        touch.x = SCREEN_CENTER_X + (int32_t)lroundf(150.0f * cosf(angle));
+        touch.y = SCREEN_CENTER_Y + (int32_t)lroundf(150.0f * sinf(angle));
+        touch.timestamp_ms += 26;
+        home_controller_handle_touch(&controller, &touch);
+        home_controller_step(&controller, 0.026f);
+        TEST_ASSERT_TRUE(fabsf(controller.scroll_position - (float)angle_steps / 8.0f) < 0.01f);
+    }
+
+    touch.kind = TOUCH_EVENT_UP;
+    home_controller_handle_touch(&controller, &touch);
+    step_controller_seconds(&controller, 1.0f, 1.0f / 60.0f);
+    TEST_ASSERT_EQ_I32(-12, controller.target_slot);
+    TEST_ASSERT_EQ_I32(HOME_APP_NOW_PLAYING, home_wrap_app_slot(controller.focused_slot));
+    TEST_ASSERT_TRUE(controller.launch_target == 0.0f);
+}
+
+static void test_home_rim_pending_drag(void) {
+    struct home_controller controller;
+    home_controller_initialize(&controller);
+    struct touch_event touch = {TOUCH_EVENT_DOWN, 330, 180, 1000};
+    home_controller_handle_touch(&controller, &touch);
+    touch.kind = TOUCH_EVENT_MOVE;
+    touch.y += 6;
+    home_controller_handle_touch(&controller, &touch);
+    TEST_ASSERT_TRUE(controller.scroll_position == 0.0f);
+    touch.y = 180;
+    touch.x -= 112;
+    home_controller_handle_touch(&controller, &touch);
+    TEST_ASSERT_TRUE(fabsf(controller.scroll_position - 1.0f) < 0.01f);
+}
+
 void run_home_screen_tests(void) {
     printf("Suite: home_screen\n");
+    RUN_TEST(test_home_continuous_rim_scroll);
+    RUN_TEST(test_home_rim_pending_drag);
     RUN_TEST(test_volume_normalization_boundaries);
     RUN_TEST(test_battery_threshold_constants);
     RUN_TEST(test_home_entry_and_cyclic_wheel_physics);

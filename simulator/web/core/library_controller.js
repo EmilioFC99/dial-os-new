@@ -7,6 +7,10 @@
 import { trackMatchesGenreName } from "./audio_engine.js";
 import {
   DISPLAY_CENTER_PX,
+  RIM_START_MIN_RADIUS_PX,
+  RIM_ENGAGE_MIN_RADIUS_PX,
+  RIM_ENGAGE_MIN_ANGLE_DELTA,
+  normalizeAngleDelta,
   FULL_CIRCLE_RADIANS,
   TOP_ANGLE_RADIANS,
   clamp,
@@ -27,7 +31,7 @@ export const LIBRARY_CONSTANTS = Object.freeze({
   DRAG_PIXELS_PER_ROW: 74,
   DRAG_PIXELS_PER_PAIR: 116,
   DRAG_PIXELS_PER_ALBUM: 108,
-  ARC_RIM_MIN_RADIUS_PX: 112,
+  ARC_RIM_MIN_RADIUS_PX: RIM_START_MIN_RADIUS_PX,
   ARC_RADIANS_PER_STEP: 0.36,
   LETTER_SEARCH_THRESHOLD_RADIANS: Math.PI,
   LETTER_STEP_RADIANS,
@@ -205,8 +209,6 @@ const BACK_SWIPE_DECAY_RATE = 4.5;
 const RIM_LEFT_SWIPE_START_MAX_X = 68;
 const RIM_LEFT_SWIPE_MIN_DELTA_X = 12;
 const RIM_LEFT_SWIPE_SLOPE_RATIO = 1.35;
-const RIM_ENGAGE_MIN_RADIUS_PX = 94;
-const RIM_ENGAGE_MIN_ANGLE_DELTA = 0.03;
 const ARC_MIN_ANGLE_STEP = 0.0005;
 
 const LIST_BACK_SWIPE_START_MAX_X = 116;
@@ -794,10 +796,6 @@ export function computeWindowedCrateBars(
     });
   }
   return bars;
-}
-
-function normalizeAngleDelta(nextAngle, previousAngle) {
-  return Math.atan2(Math.sin(nextAngle - previousAngle), Math.cos(nextAngle - previousAngle));
 }
 
 const SORT_WHEEL_MAX_ANGLE_DISTANCE_RADIANS = 0.34;
