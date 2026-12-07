@@ -50,6 +50,22 @@ enum app_keyboard_purpose {
     APP_KBD_CREATE_PLAYLIST_AND_ADD_TRACK = 3
 };
 
+enum now_playing_frame_phase {
+    NOW_PLAYING_OUTSIDE_QUEUE,
+    NOW_PLAYING_QUEUE_REST,
+    NOW_PLAYING_QUEUE_TOUCH,
+    NOW_PLAYING_QUEUE_RIM,
+    NOW_PLAYING_PHASE_COUNT
+};
+
+struct now_playing_frame_timing {
+    uint32_t max_gap_ms;
+    uint32_t frames;
+    uint32_t slow_frames;
+    uint32_t total_render_ms;
+    uint32_t max_tick_ms;
+};
+
 struct albums_frame_timing {
     uint64_t presented_nanoseconds;
     uint64_t interval_nanoseconds;
@@ -145,6 +161,7 @@ struct app_runtime {
     uint32_t perf_window_slow_frames;
     uint64_t last_home_presentation_nanoseconds;
     struct albums_frame_timing longest_albums_frame;
+    struct now_playing_frame_timing now_playing_timings[NOW_PLAYING_PHASE_COUNT];
     uint32_t perf_window_albums_prefetch_hits;
     uint32_t perf_window_albums_disk_hits;
     uint64_t last_albums_view_generation;

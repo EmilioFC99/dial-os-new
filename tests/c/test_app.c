@@ -1941,6 +1941,39 @@ static void test_playlist_keyboard_end_to_end(void) {
     (void)system(rm_cmd);
 }
 
+static void test_queue_gesture_frame_logging(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    struct app_runtime runtime;
+    init_fake_platform(&fake, &operations);
+    app_initialize(&runtime, &operations);
+    struct inbound_ipc_message ready = make_aa24_message(0u, 2u, 140u);
+    app_handle_ipc_message(&runtime, &ready);
+    advance_runtime_ticks(&runtime, &fake, 9850u);
+    runtime.home.active_screen = ACTIVE_SCREEN_NOW_PLAYING_SHELL;
+    runtime.playback.has_active_track = true;
+    runtime.now_playing_entered_from_home = true;
+    runtime.now_playing.queue_sheet_open = true;
+    struct touch_event gesture[] = {
+        {TOUCH_EVENT_DOWN, 180, 30, 100}, {TOUCH_EVENT_MOVE, 330, 180, 150},
+        {TOUCH_EVENT_MOVE, 180, 330, 200}, {TOUCH_EVENT_UP, 180, 330, 250}
+    };
+    for (size_t sample = 0; sample < sizeof(gesture) / sizeof(gesture[0]); sample++) {
+        app_handle_touch_event(&runtime, &gesture[sample]);
+        fake.now_ns += sample == 2u ? 40u * NANOSECONDS_PER_MILLISECOND : BOOT_FRAME_PERIOD_NS;
+        app_handle_tick(&runtime, fake.now_ns);
+    }
+    fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing down") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing up") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "phase=queue_rim frames=2 max_gap_ms=40 ") != NULL);
+    const char *engage = strstr(fake.log_output, "TOUCH now_playing engage");
+    TEST_ASSERT_TRUE(engage != NULL);
+    TEST_ASSERT_TRUE(strstr(engage + 1, "TOUCH now_playing engage") == NULL);
+    app_destroy(&runtime);
+}
+
 static void test_power_wake_resets_perf_window_counters(void) {
     struct fake_platform_context fake;
     struct platform_operations operations;
@@ -2270,6 +2303,7 @@ void run_app_tests(void) {
     RUN_TEST(test_now_playing_persistence_across_reboot_and_resume_seek);
     RUN_TEST(test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc);
     RUN_TEST(test_playlist_keyboard_end_to_end);
+    RUN_TEST(test_queue_gesture_frame_logging);
     RUN_TEST(test_power_wake_resets_perf_window_counters);
     RUN_TEST(test_albums_performance_logs_breakdown_of_longest_frame_interval);
     RUN_TEST(test_quick_seek_frame_buffer_matches_direct_render);
