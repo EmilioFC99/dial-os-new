@@ -112,9 +112,10 @@ static void refill_queue_window(struct now_playing_controller *controller, uint3
     }
     uint32_t half = NP_QUEUE_WINDOW_SIZE / 2u;
     uint32_t start = center_slot > half ? (center_slot - half) : 0u;
-    if (start + NP_QUEUE_WINDOW_SIZE > controller->engine->queue_total &&
-        controller->engine->queue_total > NP_QUEUE_WINDOW_SIZE) {
-        start = controller->engine->queue_total - NP_QUEUE_WINDOW_SIZE;
+    uint32_t total = controller->engine->queue_total;
+    uint32_t last_start = total > NP_QUEUE_WINDOW_SIZE ? total - NP_QUEUE_WINDOW_SIZE : 0u;
+    if (start > last_start) {
+        start = last_start;
     }
     controller->queue_window_start = start;
     controller->queue_window_count = library_db_fetch_queue_window(
@@ -126,7 +127,8 @@ static void ensure_queue_window_covers(struct now_playing_controller *controller
         return;
     }
     if (controller->queue_window_count == 0u ||
-        slot < controller->queue_window_start + NP_QUEUE_PREFETCH_MARGIN ||
+        (controller->queue_window_start > 0u &&
+         slot < controller->queue_window_start + NP_QUEUE_PREFETCH_MARGIN) ||
         (slot + NP_QUEUE_PREFETCH_MARGIN >
              controller->queue_window_start + controller->queue_window_count &&
          controller->queue_window_start + controller->queue_window_count <

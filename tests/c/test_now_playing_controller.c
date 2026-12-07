@@ -809,9 +809,24 @@ static void test_queue_rim_scroll(void) {
     TEST_ASSERT_EQ_U32(2u, controller.queue_target_index);
 }
 
+static void test_queue_keeps_resident_rows_at_start(void) {
+    struct playback_engine engine = {.has_active_track = true, .queue_total = 100};
+    struct now_playing_controller controller = {
+        .engine = &engine, .queue_sheet_open = true, .queue_window_count = NP_QUEUE_WINDOW_SIZE
+    };
+    now_playing_controller_step(&controller, 0.016f, NULL, NULL, NULL);
+    TEST_ASSERT_EQ_U32(NP_QUEUE_WINDOW_SIZE, controller.queue_window_count);
+
+    controller.queue_target_index = NP_QUEUE_WINDOW_SIZE;
+    controller.queue_scroll = (float)controller.queue_target_index;
+    now_playing_controller_step(&controller, 0.016f, NULL, NULL, NULL);
+    TEST_ASSERT_EQ_U32(0u, controller.queue_window_count);
+}
+
 void run_now_playing_controller_tests(void) {
     printf("Suite: now_playing_controller\n");
     RUN_TEST(test_queue_rim_scroll);
+    RUN_TEST(test_queue_keeps_resident_rows_at_start);
     RUN_TEST(test_tap_seek_volume_and_6_level_back_stack);
     RUN_TEST(test_bezel_volume_swipe_and_audio_started_clock_sync);
     RUN_TEST(test_polar_touch_zones_disjoint_and_boundaries);
