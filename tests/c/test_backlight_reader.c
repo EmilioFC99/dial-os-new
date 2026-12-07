@@ -18,6 +18,17 @@ static bool write_attribute(const char *attribute_path, const char *attribute_te
     return bytes_written == (ssize_t)text_length;
 }
 
+static void test_effective_awake_level_scales_from_reported_maximum(void) {
+    TEST_ASSERT_EQ_U32(0u, backlight_effective_level(0u, 255u));
+    TEST_ASSERT_EQ_U32(34u, backlight_effective_level(1u, 40u));
+    TEST_ASSERT_EQ_U32(217u, backlight_effective_level(1u, 255u));
+    TEST_ASSERT_EQ_U32(1u, backlight_effective_level(1u, 1u));
+    TEST_ASSERT_EQ_U32(2u, backlight_effective_level(1u, 2u));
+    TEST_ASSERT_EQ_U32(3u, backlight_effective_level(1u, 3u));
+    TEST_ASSERT_EQ_U32(3u, backlight_effective_level(1u, 4u));
+    TEST_ASSERT_EQ_U32(4u, backlight_effective_level(1u, 5u));
+}
+
 static void test_backlight_attributes_report_availability_and_raw_levels(void) {
     char configured_path[] = "/tmp/dialos-configured-XXXXXX";
     char driver_path[] = "/tmp/dialos-driver-XXXXXX";
@@ -67,5 +78,6 @@ static void test_backlight_attributes_report_availability_and_raw_levels(void) {
 
 void run_backlight_reader_tests(void) {
     printf("Suite: backlight reader\n");
+    RUN_TEST(test_effective_awake_level_scales_from_reported_maximum);
     RUN_TEST(test_backlight_attributes_report_availability_and_raw_levels);
 }

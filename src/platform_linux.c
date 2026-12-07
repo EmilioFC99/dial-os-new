@@ -1,4 +1,5 @@
 #include "platform_linux.h"
+#include "player_brightness.h"
 #include "crash_context.h"
 
 #include "app.h"
@@ -10,6 +11,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <signal.h>
+#include <sched.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,16 +135,9 @@ static uint8_t read_max_brightness(void) {
 
 static uint8_t clamp_visible_brightness(const struct platform_linux_state *state,
                                         uint8_t requested_brightness) {
-    uint8_t max_allowed = state->max_brightness > 0u ? state->max_brightness : BRIGHTNESS_MAX_DEFAULT;
-    uint8_t floor_value =
-        BRIGHTNESS_VISIBLE_FLOOR <= max_allowed ? BRIGHTNESS_VISIBLE_FLOOR : max_allowed;
-    if (requested_brightness < floor_value) {
-        return floor_value;
-    }
-    if (requested_brightness > max_allowed) {
-        return max_allowed;
-    }
-    return requested_brightness;
+    uint8_t maximum_level = state->max_brightness > 0u ? state->max_brightness
+                                                        : BRIGHTNESS_MAX_DEFAULT;
+    return backlight_effective_level(requested_brightness, maximum_level);
 }
 
 static uint32_t read_self_rss_kb(void) {
@@ -329,6 +324,14 @@ static void linux_display_read_backlight(void *context, uint8_t requested_level,
     (void)context;
     backlight_read_sample(requested_level, PATH_BACKLIGHT_BRIGHTNESS, PATH_BACKLIGHT_ACTUAL_BRIGHTNESS,
                          sample_out);
+}
+
+static uint8_t linux_display_awake_brightness(void *context) {
+    struct platform_linux_state *state = (struct platform_linux_state *)context;
+    uint8_t maximum_level = state != NULL && state->max_brightness > 0u
+                                ? state->max_brightness
+                                : BRIGHTNESS_MAX_DEFAULT;
+    return backlight_effective_level(1u, maximum_level);
 }
 
 static void linux_display_set_brightness(void *context, uint8_t brightness) {
@@ -723,6 +726,17 @@ static void initialize_ui_mqueue(struct platform_linux_state *state) {
     }
 }
 
+static void *store_player_boot_brightness(void *context) {
+    const struct platform_linux_state *state = context;
+    cpu_set_t worker_cores;
+    CPU_ZERO(&worker_cores);
+    CPU_SET(1, &worker_cores);
+    (void)pthread_setaffinity_np(pthread_self(), sizeof(worker_cores), &worker_cores);
+    uint8_t brightness = backlight_effective_level(state->max_brightness, state->max_brightness);
+    (void)player_store_brightness(PATH_PLAYER_SETTINGS, brightness);
+    return NULL;
+}
+
 bool platform_linux_initialize(struct platform_linux_state *state,
                                struct platform_operations *operations_out) {
     if (state == NULL || operations_out == NULL) {
@@ -743,6 +757,8 @@ bool platform_linux_initialize(struct platform_linux_state *state,
     send_panel_ioctl(PATH_TOUCH_PANEL, IOCTL_TOUCH_WAKE);
 
     state->max_brightness = read_max_brightness();
+    state->brightness_worker_started =
+        pthread_create(&state->brightness_worker, NULL, store_player_boot_brightness, state) == 0;
     state->initial_watchdog_restarts = count_watchdog_restart_lines();
     initialize_framebuffer(state);
     initialize_ui_mqueue(state);
@@ -761,6 +777,7 @@ bool platform_linux_initialize(struct platform_linux_state *state,
     operations_out->monotonic_ns = linux_monotonic_ns;
     operations_out->display_acquire_surface = linux_display_acquire_surface;
     operations_out->display_present_surface = linux_display_present_surface;
+    operations_out->display_awake_brightness = linux_display_awake_brightness;
     operations_out->display_set_brightness = linux_display_set_brightness;
     operations_out->display_read_backlight = linux_display_read_backlight;
     operations_out->display_enter_sleep = linux_display_enter_sleep;
@@ -843,6 +860,10 @@ size_t platform_linux_read_touch_events(struct platform_linux_state *state,
 void platform_linux_shutdown_cleanup(struct platform_linux_state *state) {
     if (state == NULL) {
         return;
+    }
+    if (state->brightness_worker_started) {
+        (void)pthread_join(state->brightness_worker, NULL);
+        state->brightness_worker_started = false;
     }
     if (state->event0_fd >= 0) {
         (void)ioctl(state->event0_fd, EVIOCGRAB, 0);

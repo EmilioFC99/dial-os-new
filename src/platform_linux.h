@@ -5,6 +5,7 @@
 #include "protocol.h"
 
 #include <mqueue.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,6 +25,8 @@ struct platform_linux_state {
     mqd_t ui_queue;
     mqd_t player_queue;
     uint8_t max_brightness;
+    pthread_t brightness_worker;
+    bool brightness_worker_started;
     uint32_t rss_ready_kb;
     uint32_t initial_watchdog_restarts;
 };

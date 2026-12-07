@@ -26,6 +26,7 @@ static void test_parse_golden_aa24_snapshot(void) {
     TEST_ASSERT_EQ_U32(48u, message.boot_config.volume_level);
     TEST_ASSERT_EQ_U32(85u, message.boot_config.max_volume);
     TEST_ASSERT_EQ_U32(18u, message.boot_config.brightness);
+    TEST_ASSERT_TRUE(message.boot_config.has_brightness);
 }
 
 static void test_parse_aa24_key_boundaries_and_clamping(void) {
@@ -50,7 +51,8 @@ static void test_parse_aa24_key_boundaries_and_clamping(void) {
         "{\"brightness\":2,\"max_volume\":60,\"volume\":95}";
     parsed = protocol_parse_inbound_ipc(clamp_frame, strlen(clamp_frame), &message);
     TEST_ASSERT_TRUE(parsed);
-    TEST_ASSERT_EQ_U32(BRIGHTNESS_VISIBLE_FLOOR, message.boot_config.brightness);
+    TEST_ASSERT_EQ_U32(2u, message.boot_config.brightness);
+    TEST_ASSERT_TRUE(message.boot_config.has_brightness);
     TEST_ASSERT_EQ_U32(60u, message.boot_config.max_volume);
     TEST_ASSERT_EQ_U32(60u, message.boot_config.volume_level);
 
@@ -61,7 +63,8 @@ static void test_parse_aa24_key_boundaries_and_clamping(void) {
     parsed = protocol_parse_inbound_ipc(fallback_frame, strlen(fallback_frame), &message);
     TEST_ASSERT_TRUE(parsed);
     TEST_ASSERT_TRUE(message.boot_config.has_valid_payload);
-    TEST_ASSERT_EQ_U32(BRIGHTNESS_BOOT_DEFAULT, message.boot_config.brightness);
+    TEST_ASSERT_EQ_U32(0u, message.boot_config.brightness);
+    TEST_ASSERT_FALSE(message.boot_config.has_brightness);
     TEST_ASSERT_EQ_U32(1u, message.boot_config.max_volume);
     TEST_ASSERT_EQ_U32(1u, message.boot_config.volume_level);
 }
@@ -77,6 +80,7 @@ static void test_parse_aa24_malformed_payload(void) {
     TEST_ASSERT_EQ_U32(VOLUME_DEFAULT, message.boot_config.volume_level);
     TEST_ASSERT_EQ_U32(MAX_VOLUME_DEFAULT, message.boot_config.max_volume);
     TEST_ASSERT_EQ_U32(BRIGHTNESS_BOOT_DEFAULT, message.boot_config.brightness);
+    TEST_ASSERT_FALSE(message.boot_config.has_brightness);
 }
 
 static void test_parse_aa22_a607_other_and_invalid(void) {
@@ -143,10 +147,12 @@ static void test_format_outbound_commands(void) {
     TEST_ASSERT_EQ_STR("0202000C0000", command_buffer);
     TEST_ASSERT_EQ_U32(0u, (uint32_t)protocol_format_stop(tiny_buffer, sizeof(tiny_buffer)));
 
-    written = protocol_format_set_play_mode(IPC_PLAY_MODE_SINGLE_LOOP, command_buffer,
-                                            sizeof(command_buffer));
+    written = protocol_format_set_brightness(217u, command_buffer, sizeof(command_buffer));
     TEST_ASSERT_EQ_U32(12u, (uint32_t)written);
-    TEST_ASSERT_EQ_STR("0654000C0002", command_buffer);
+    TEST_ASSERT_EQ_STR("0654000C00D9", command_buffer);
+    TEST_ASSERT_EQ_U32(0u, (uint32_t)protocol_format_set_brightness(217u, tiny_buffer,
+                                                                    sizeof(tiny_buffer)));
+    TEST_ASSERT_EQ_U32(0u, (uint32_t)protocol_format_set_brightness(217u, NULL, 16u));
 
     written = protocol_format_set_max_volume(200u, command_buffer, sizeof(command_buffer));
     TEST_ASSERT_EQ_U32(12u, (uint32_t)written);

@@ -1,5 +1,7 @@
 #include "backlight_reader.h"
 
+#include "constants.h"
+
 #include <ctype.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -7,6 +9,19 @@
 
 #define BACKLIGHT_ATTRIBUTE_BUFFER_BYTES 16u
 #define BACKLIGHT_RAW_LEVEL_MAX 255u
+
+uint8_t backlight_effective_level(uint8_t requested_level, uint8_t maximum_level) {
+    if (requested_level == 0u || maximum_level == 0u) {
+        return 0u;
+    }
+    uint32_t scaled_level =
+        ((uint32_t)maximum_level * BACKLIGHT_AWAKE_PERCENT + PERCENTAGE_ROUNDING_BIAS) /
+        PERCENTAGE_DENOMINATOR;
+    if (scaled_level == 0u) {
+        return 1u;
+    }
+    return (uint8_t)scaled_level;
+}
 
 bool backlight_read_attribute(const char *attribute_path, struct backlight_level *level_out) {
     if (attribute_path == NULL || level_out == NULL) {

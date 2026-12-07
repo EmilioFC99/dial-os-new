@@ -86,6 +86,7 @@ struct app_runtime {
     uint64_t ready_entered_ns;
     uint64_t last_battery_poll_ns;
     uint64_t next_ipc_retry_ns;
+    uint64_t next_brightness_retry_ns;
     uint64_t sd_followup_first_ns;
     uint64_t sd_followup_second_ns;
     bool sd_followup_first_pending;
@@ -169,11 +170,15 @@ struct app_runtime {
     bool aa24_received;
     bool pending_disable_idle_poweroff;
     uint32_t disable_idle_poweroff_attempts;
+    uint32_t brightness_correction_attempts;
     bool idle_poweroff_disabled;
     bool a607_resent_disable;
     uint8_t volume_level;
     uint8_t max_volume;
-    uint8_t saved_brightness;
+    uint8_t awake_brightness;
+    uint8_t stock_brightness_reported;
+    bool stock_brightness_reported_available;
+    bool pending_brightness_correction;
     uint8_t requested_brightness;
     bool backlight_wake_presentation_pending;
     bool backlight_wake_settled_pending;

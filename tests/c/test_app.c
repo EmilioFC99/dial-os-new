@@ -1,6 +1,7 @@
 #include "test_runner.h"
 
 #include "app.h"
+#include "backlight_reader.h"
 #include "crash_context.h"
 #include "sqlite3.h"
 #include "constants.h"
@@ -38,6 +39,7 @@ struct fake_platform_context {
     uint32_t present_count;
     uint64_t present_duration_ns;
     uint8_t last_brightness;
+    uint8_t awake_brightness;
     struct backlight_sample backlight_sample;
     uint32_t backlight_sample_count;
     uint32_t last_backlight_sample_present_count;
@@ -118,6 +120,11 @@ static bool fake_present_surface(void *context) {
     return true;
 }
 
+static uint8_t fake_awake_brightness(void *context) {
+    struct fake_platform_context *fake = (struct fake_platform_context *)context;
+    return fake->awake_brightness;
+}
+
 static void fake_set_brightness(void *context, uint8_t brightness) {
     struct fake_platform_context *fake = (struct fake_platform_context *)context;
     record_call(fake, CALL_SET_BRIGHTNESS);
@@ -136,6 +143,7 @@ static void fake_read_backlight(void *context, uint8_t requested_level,
 static void fake_enter_sleep(void *context) {
     struct fake_platform_context *fake = (struct fake_platform_context *)context;
     record_call(fake, CALL_ENTER_SLEEP);
+    fake->last_brightness = 0u;
     fake->is_sleeping = true;
 }
 
@@ -243,6 +251,7 @@ static void init_fake_platform(struct fake_platform_context *fake,
     fake->hardware.battery_valid = true;
     fake->hardware.battery_percent = 85u;
     fake->hardware.sd_mounted = true;
+    fake->awake_brightness = 217u;
     fake->backlight_sample.configured_level.available = true;
     fake->backlight_sample.driver_level.available = true;
 
@@ -250,6 +259,7 @@ static void init_fake_platform(struct fake_platform_context *fake,
     operations->monotonic_ns = fake_monotonic_ns;
     operations->display_acquire_surface = fake_acquire_surface;
     operations->display_present_surface = fake_present_surface;
+    operations->display_awake_brightness = fake_awake_brightness;
     operations->display_set_brightness = fake_set_brightness;
     operations->display_read_backlight = fake_read_backlight;
     operations->display_enter_sleep = fake_enter_sleep;
@@ -275,6 +285,7 @@ static struct inbound_ipc_message make_aa24_message(uint8_t volume, uint8_t max_
     message.boot_config.volume_level = volume;
     message.boot_config.max_volume = max_volume;
     message.boot_config.brightness = brightness;
+    message.boot_config.has_brightness = true;
     message.boot_config.has_valid_payload = true;
     return message;
 }
@@ -538,6 +549,63 @@ static void advance_runtime_ticks(struct app_runtime *runtime, struct fake_platf
     }
 }
 
+static void test_platform_awake_target_ignores_stock_aa24_value(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+    fake.awake_brightness = 34u;
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    fake.runtime = &runtime;
+    TEST_ASSERT_EQ_U32(34u, runtime.requested_brightness);
+    TEST_ASSERT_EQ_U32(34u, fake.last_brightness);
+
+    struct inbound_ipc_message aa24 = make_aa24_message(30u, 100u, 255u);
+    app_handle_ipc_message(&runtime, &aa24);
+    TEST_ASSERT_EQ_U32(34u, runtime.requested_brightness);
+    TEST_ASSERT_EQ_U32(34u, fake.last_brightness);
+    TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "stock_setting=255") != NULL);
+    app_destroy(&runtime);
+}
+
+static void test_brightness_correction_retries_after_locked_report_and_wake(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    init_fake_platform(&fake, &operations);
+
+    struct app_runtime runtime;
+    app_initialize(&runtime, &operations);
+    fake.runtime = &runtime;
+    struct inbound_ipc_message matching_aa24 = make_aa24_message(30u, 100u, 217u);
+    app_handle_ipc_message(&runtime, &matching_aa24);
+    advance_runtime_ticks(&runtime, &fake, 9850u);
+    TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
+
+    app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
+    TEST_ASSERT_EQ_I32(UI_STATE_LOCKED, runtime.state);
+    uint32_t command_count_before_report = fake.ipc_count;
+    struct inbound_ipc_message mismatched_aa24 = make_aa24_message(30u, 100u, 55u);
+    app_handle_ipc_message(&runtime, &mismatched_aa24);
+    TEST_ASSERT_EQ_U32(command_count_before_report, fake.ipc_count);
+    advance_runtime_ticks(&runtime, &fake, IPC_RETRY_INTERVAL_MS * 2u);
+    TEST_ASSERT_EQ_U32(command_count_before_report, fake.ipc_count);
+
+    fake.ipc_fail_remaining = 1u;
+    app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
+    TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
+    TEST_ASSERT_EQ_U32(command_count_before_report, fake.ipc_count);
+    advance_runtime_ticks(&runtime, &fake, IPC_RETRY_INTERVAL_MS - 1u);
+    TEST_ASSERT_EQ_U32(command_count_before_report, fake.ipc_count);
+    advance_runtime_ticks(&runtime, &fake, 1u);
+    TEST_ASSERT_EQ_U32(command_count_before_report + 1u, fake.ipc_count);
+    TEST_ASSERT_EQ_STR("0654000C00D9", fake.ipc_messages[fake.ipc_count - 1u]);
+
+    app_handle_ipc_message(&runtime, &matching_aa24);
+    TEST_ASSERT_EQ_U32(command_count_before_report + 1u, fake.ipc_count);
+    app_destroy(&runtime);
+}
+
 static void test_nominal_boot_aa24_retry_and_a607(void) {
     struct fake_platform_context fake;
     struct platform_operations operations;
@@ -549,7 +617,7 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
 
     TEST_ASSERT_EQ_I32(UI_STATE_BOOT_ANIMATION, runtime.state);
     TEST_ASSERT_EQ_U32(1u, fake.present_count);
-    TEST_ASSERT_EQ_U32(BRIGHTNESS_BOOT_DEFAULT, fake.last_brightness);
+    TEST_ASSERT_EQ_U32(217u, fake.last_brightness);
     TEST_ASSERT_EQ_U32(1u, runtime.animation_frames);
 
     /* Early tick does not draw extra frames */
@@ -562,14 +630,14 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
     app_handle_tick(&runtime, fake.now_ns);
     TEST_ASSERT_EQ_U32(2u, runtime.animation_frames);
 
-    /* aa24 applies brightness & queues 0664 immediately, while boot choreography continues */
+    /* aa24 is recorded but the application target stays fixed while boot continues. */
     fake.ipc_fail_remaining = 1u;
     fake.now_ns += 100000000ull;
     struct inbound_ipc_message aa24 = make_aa24_message(48u, 85u, 22u);
     app_handle_ipc_message(&runtime, &aa24);
 
     TEST_ASSERT_EQ_I32(UI_STATE_BOOT_ANIMATION, runtime.state);
-    TEST_ASSERT_EQ_U32(22u, fake.last_brightness);
+    TEST_ASSERT_EQ_U32(217u, fake.last_brightness);
     TEST_ASSERT_FALSE(runtime.idle_poweroff_disabled);
     TEST_ASSERT_TRUE(runtime.pending_disable_idle_poweroff);
     TEST_ASSERT_EQ_U32(0u, fake.telemetry_writes);
@@ -578,9 +646,10 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
     advance_runtime_ticks(&runtime, &fake, IPC_RETRY_INTERVAL_MS);
     TEST_ASSERT_TRUE(runtime.idle_poweroff_disabled);
     TEST_ASSERT_FALSE(runtime.pending_disable_idle_poweroff);
-    TEST_ASSERT_EQ_U32(2u, fake.ipc_count);
+    TEST_ASSERT_EQ_U32(3u, fake.ipc_count);
     TEST_ASSERT_EQ_STR("0664000C0000", fake.ipc_messages[0]);
     TEST_ASSERT_EQ_STR("0711000C0078", fake.ipc_messages[1]);
+    TEST_ASSERT_EQ_STR("0654000C00D9", fake.ipc_messages[2]);
 
     /* The first Home acquire may fail; retry until the first frame is actually presented. */
     fake.fail_home_acquire_once = true;
@@ -622,20 +691,23 @@ static void test_nominal_boot_aa24_retry_and_a607(void) {
     TEST_ASSERT_TRUE(fake.last_telemetry.idle_poweroff_disabled);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "BACKLIGHT") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output,
-                            "aa24_applied requested=22 restore_target=22 "
-                            "configured_available=1 configured=0 driver_available=1 driver=0") !=
+                            "aa24_received requested=217 restore_target=217 configured_available=1 "
+                            "configured=0 driver_available=1 driver=0 stock_available=1 stock_setting=22") !=
                      NULL);
 
     /* a607 triggers one-time re-send of 0664000C0000 */
     struct inbound_ipc_message a607 = {0};
     a607.kind = IPC_INBOUND_INPUT_MODE_READY;
     app_handle_ipc_message(&runtime, &a607);
-    TEST_ASSERT_EQ_U32(3u, fake.ipc_count);
-    TEST_ASSERT_EQ_STR("0664000C0000", fake.ipc_messages[2]);
+    TEST_ASSERT_EQ_U32(4u, fake.ipc_count);
+    TEST_ASSERT_EQ_STR("0664000C0000", fake.ipc_messages[3]);
+    struct inbound_ipc_message matching_aa24 = make_aa24_message(48u, 85u, 217u);
+    app_handle_ipc_message(&runtime, &matching_aa24);
+    TEST_ASSERT_EQ_U32(4u, fake.ipc_count);
 
-    /* Second a607 does not spam 0664 */
+    /* Second a607 does not spam 0664 or brightness correction */
     app_handle_ipc_message(&runtime, &a607);
-    TEST_ASSERT_EQ_U32(3u, fake.ipc_count);
+    TEST_ASSERT_EQ_U32(4u, fake.ipc_count);
     app_destroy(&runtime);
 }
 
@@ -754,41 +826,42 @@ static void test_volume_lock_wake_ordering_and_shutdown(void) {
     fake.backlight_sample.driver_level.available = false;
     struct inbound_ipc_message locked_aa24 = make_aa24_message(2u, 2u, 77u);
     app_handle_ipc_message(&runtime, &locked_aa24);
-    TEST_ASSERT_EQ_U32(77u, runtime.saved_brightness);
-    TEST_ASSERT_EQ_U32(140u, fake.last_brightness);
     TEST_ASSERT_EQ_U32(0u, runtime.requested_brightness);
+    TEST_ASSERT_EQ_U32(0u, fake.last_brightness);
 
     fake.trace_count = 0u;
     app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
     TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
-    TEST_ASSERT_EQ_U32(5u, fake.trace_count);
+    TEST_ASSERT_EQ_U32(6u, fake.trace_count);
     TEST_ASSERT_EQ_I32(CALL_BEGIN_WAKE, fake.trace[0]);
     TEST_ASSERT_EQ_I32(CALL_PROBE_HARDWARE, fake.trace[1]);
     TEST_ASSERT_EQ_I32(CALL_ACQUIRE_SURFACE, fake.trace[2]);
     TEST_ASSERT_EQ_I32(CALL_PRESENT_SURFACE, fake.trace[3]);
     TEST_ASSERT_EQ_I32(CALL_FINISH_WAKE, fake.trace[4]);
-    TEST_ASSERT_EQ_U32(77u, fake.last_brightness);
-    TEST_ASSERT_EQ_U32(77u, runtime.requested_brightness);
+    TEST_ASSERT_EQ_I32(CALL_IPC_SEND, fake.trace[5]);
+    TEST_ASSERT_EQ_STR("0654000C00D9", fake.ipc_messages[fake.ipc_count - 1u]);
+    TEST_ASSERT_EQ_U32(217u, fake.last_brightness);
+    TEST_ASSERT_EQ_U32(217u, runtime.requested_brightness);
     TEST_ASSERT_EQ_U32(0u, fake.failed_present_count);
     TEST_ASSERT_TRUE(fake.backlight_sample_count >= 7u);
     advance_runtime_ticks(&runtime, &fake, 17u);
     TEST_ASSERT_EQ_U32(fake.present_count, fake.last_backlight_sample_present_count);
 
-    /* The locked update remains unavailable on sysfs until wake applies its target. */
+    /* The locked report cannot replace the awake restore target. */
     app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
     TEST_ASSERT_EQ_I32(UI_STATE_LOCKED, runtime.state);
     const char *locked_update_log = strstr(
-        fake.log_output, "aa24_locked_deferred requested=0 restore_target=77 "
+        fake.log_output, "aa24_locked_ignored requested=0 restore_target=217 "
                          "configured_available=0 configured=0");
     const char *sleep_log = strstr(fake.log_output,
-                                   "after_sleep requested=0 restore_target=140");
+                                   "after_sleep requested=0 restore_target=217");
     const char *wake_log = strstr(fake.log_output, "before_lcd_wake requested=0");
     const char *first_home_frame_log = strstr(fake.log_output,
                                                "wake_home_presented requested=0");
     const char *restore_log = strstr(fake.log_output,
-                                       "after_brightness_restore requested=77");
+                                       "after_brightness_restore requested=217");
     const char *settled_home_log = strstr(fake.log_output,
-                                         "wake_home_settled_after_restore requested=77");
+                                         "wake_home_settled_after_restore requested=217");
     TEST_ASSERT_TRUE(locked_update_log != NULL && sleep_log != NULL && wake_log != NULL &&
                      first_home_frame_log != NULL && restore_log != NULL &&
                      settled_home_log != NULL);
@@ -835,7 +908,7 @@ static void test_failed_wake_presentation_retries_trace_marker(void) {
     app_handle_button_action(&runtime, BUTTON_ACTION_POWER_SHORT);
     TEST_ASSERT_EQ_I32(UI_STATE_READY, runtime.state);
     TEST_ASSERT_EQ_U32(1u, fake.failed_present_count);
-    TEST_ASSERT_EQ_U32(91u, fake.last_brightness);
+    TEST_ASSERT_EQ_U32(217u, fake.last_brightness);
     TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "wake_home_presented") == NULL);
 
     fake.fail_settled_home_acquire_once = true;
@@ -847,10 +920,10 @@ static void test_failed_wake_presentation_retries_trace_marker(void) {
     advance_runtime_ticks(&runtime, &fake, 17u);
     TEST_ASSERT_TRUE(runtime.backlight_trace_finished);
     TEST_ASSERT_TRUE(strstr(runtime.logger.buffer, "wake_home_presented") != NULL);
-    const char *restore_log = strstr(runtime.logger.buffer, "after_brightness_restore requested=91");
-    const char *presentation_log = strstr(runtime.logger.buffer, "wake_home_presented requested=91");
+    const char *restore_log = strstr(runtime.logger.buffer, "after_brightness_restore requested=217");
+    const char *presentation_log = strstr(runtime.logger.buffer, "wake_home_presented requested=217");
     const char *settled_log = strstr(runtime.logger.buffer,
-                                     "wake_home_settled_after_restore requested=91");
+                                     "wake_home_settled_after_restore requested=217");
     TEST_ASSERT_TRUE(restore_log != NULL && presentation_log != NULL && settled_log != NULL);
     TEST_ASSERT_TRUE(restore_log < presentation_log && presentation_log < settled_log);
     TEST_ASSERT_EQ_U32(fake.present_count, fake.last_backlight_sample_present_count);
@@ -2079,6 +2152,8 @@ void run_app_tests(void) {
     RUN_TEST(test_crash_formatting_and_count_parsing);
     RUN_TEST(test_crash_atomic_files_and_readonly_fallback);
     RUN_TEST(test_crash_log_line_formatting_and_append);
+    RUN_TEST(test_platform_awake_target_ignores_stock_aa24_value);
+    RUN_TEST(test_brightness_correction_retries_after_locked_report_and_wake);
     RUN_TEST(test_nominal_boot_aa24_retry_and_a607);
     RUN_TEST(test_warning_timeout_and_late_recovery);
     RUN_TEST(test_aa22_delayed_sd_probes_and_stability_reset);
