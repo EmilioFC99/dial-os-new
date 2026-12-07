@@ -14,7 +14,10 @@ Determine when the backlight setting changes between takeover, dim Home and the 
 - [x] Capture a fresh monotonic timestamp per sample, the requested setting and separate availability for configured and driver-reported brightness.
 - [x] Add host coverage of the production attribute reader, including independent missing attributes, malformed, truncated, 0, 255 and 256. Wire the portable reader and tests into the Makefile and test runner as needed, and add runtime state and path constants in their existing headers as needed.
 
-Verification: 23 tooling tests and 36,800 C assertions passed. Both target builds succeeded. SD deployment of 006feaf0d9bd to MUSIC passed SHA-256 read-back. The on-device session header, phase timings, and brightness observations await a cold boot and lock/wake cycle.
+- [x] Sample the first successfully presented Home frame after boot and retain the settled sample.
+- [x] Gate presentation markers and the wake cutoff on successful framebuffer presentation. Propagate the presentation outcome through src/platform.h and src/platform_linux.c. Test acquisition failure, failed presentation and successful retry with the fake platform in tests/c/test_app.c.
+
+Verification: 23 tooling tests and 36,827 C assertions passed. Both target builds succeeded. SD deployment of d0156cfa92b5 to MUSIC passed SHA-256 read-back. The on-device session header, phase timings, and brightness observations await a cold boot and lock/wake cycle.
 
 Review baseline: d43eff9c50db0e3567b154f2b094951f99142e8e. Only this checklist was untracked in the sibling worktree before implementation.
 
