@@ -223,7 +223,7 @@ function print(text,vertical,font,color){
  context.font=font;context.textAlign="center";context.fillStyle=color;context.fillText(text,180,vertical);
 }
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const cardPosition = {prepare:-1,wait:0,shared:1,reclaim:0,refresh:-1,lost:0,refused:-1,mountFailed:0,skipped:-1,restart:-1};
+const cardPosition = {prepare:-1,wait:0,shared:1,reclaim:0,refresh:-1,lost:1,refused:-1,mountFailed:0,skipped:-1,restart:-1};
 const accessDetails = {
  prepare:["Saving playback","Closing local files"], wait:["Card unmounted","Waiting for USB host"],
  shared:["Computer owns card","Playback and index paused"], reclaim:["Checking USB release","Waiting for local mount"],
@@ -291,14 +291,14 @@ function strokeArc(horizontal,vertical,radius,from,to,color,width=1) {
  context.strokeStyle=color;context.lineWidth=width;context.stroke();
 }
 function drawContactField(seat,seconds,colors) {
- const drift=reducedMotion.matches?0:Math.sin(seconds*.65)*1.6;
+
  const pointer=touch?.point;
  context.save();
  context.strokeStyle=colors.secondary;context.lineWidth=1;
  for(let row=-3;row<=3;row++){
   for(let column=-3;column<=3;column++){
    const horizontal=180+(column-row)*33+seat*6;
-   const vertical=139+(column+row)*17+drift;
+   const vertical=139+(column+row)*17;
    if(Math.abs(horizontal-180)<92 && vertical>75 && vertical<176) continue;
    const distance=pointer?Math.hypot(pointer.horizontal-horizontal,pointer.vertical-vertical):100;
    const depression=pressure*Math.max(0,1-distance/82);
@@ -315,7 +315,22 @@ function drawContactField(seat,seconds,colors) {
  }
  context.restore();
 }
-function drawDock(position,colors,highlight,detent) {
+const railCenter = 180;
+const railTravel = 52;
+const cardHeight = 119;
+function railPose(key,originKey,progress) {
+ const destination=cardPosition[key];
+ const departure=cardPosition[originKey]??destination;
+ // Release the old clamp, translate on the guide, then close the new clamp.
+ const travel=Math.max(0,Math.min(1,(progress-.12)/.76));
+ const ease=travel*travel*(3-2*travel);
+ return departure+(destination-departure)*ease;
+}
+function clampClosure(key,side) {
+ if (key==="lost") return 0;
+ return cardPosition[key]===side ? 1 : 0;
+}
+function drawDock(seat,colors,highlight,key,originKey,progress) {
  // Two stationary seats give the moving card a legible reference in both appearances.
  const deck=[[61,145],[83,123],[286,123],[301,138],[278,164],[77,164]];
  fillShape(deck,colors.surface,colors.line);
@@ -327,18 +342,22 @@ function drawDock(position,colors,highlight,detent) {
  for(let tooth=0;tooth<17;tooth++)line([[94+tooth*11,167],[96+tooth*11,167]],colors.secondary);
  for(const side of [-1,1]){
   const center=180+side*88;
-  const seated=side*position>.92;
-  const jaw=center-side*(seated?5:0);
+  const origin=clampClosure(originKey,side);
+  const destination=clampClosure(key,side);
+  const closing=destination>origin;
+  const phase=closing ? (progress-.88)/.12 : progress/.12;
+  const closure=origin+(destination-origin)*Math.max(0,Math.min(1,phase));
+  const seated=closure>.99;
+  const jaw=center-side*5*closure;
   fillShape([[jaw-9,125],[jaw+7,125],[jaw+12,121],[jaw-4,121]],seated?highlight:colors.line);
   line([[jaw,174],[jaw,181],[jaw+side*9,181]],seated?highlight:colors.line);
   context.textAlign="center";context.font="bold 10px monospace";
   context.fillStyle=seated?colors.ink:colors.secondary;context.fillText(side===1?"USB":"DISC",center,195);
  }
- if(detent>0 && detent<1){
-  context.save();context.globalAlpha*=1-detent;
-  strokeArc(180+position*60,145,25+detent*43,Math.PI*.04,Math.PI*.96,highlight);
-  context.restore();
- }
+ // A sliding shoe stays in contact with the rail under the card.
+ const center=railCenter+seat*railTravel;
+ fillShape([[center-34,159],[center+33,159],[center+28,164],[center-36,164]],colors.line);
+ line([[center-11,162],[center+10,162]],highlight,2);
 }
 function drawCard(horizontal,vertical,yaw,pitch,roll,colors,highlight,key,seconds) {
  const focalLength=640;
@@ -376,22 +395,50 @@ function drawCard(horizontal,vertical,yaw,pitch,roll,colors,highlight,key,second
  context.fillStyle=highlight;context.fillRect(0,12,18,3);context.fillRect(21,12,5,3);
  context.restore();
  if(key==="refresh"){
-  const scan=-33+(seconds%1.6)/1.6*66;
+  const scan=reducedMotion.matches ? 0 : -33+(seconds%1.6)/1.6*66;
   line([project(-28,scan,6),project(29,scan,6)],highlight,2);
+ }
+}
+function drawOperationMark(key,progress,colors,highlight) {
+ // Each mark describes a physical connection or a local operation. Host byte counts are unknown.
+ const elapsed=reducedMotion.matches ? 1 : Math.min(1,stageElapsed/stageLength[key]);
+ const middle=180, baseline=288;
+ if (["wait","shared","lost","reclaim"].includes(key)) {
+  let gap=10;
+  if(key==="shared") gap=10*(1-progress);
+  if(key==="reclaim") gap=sequence[position-1]==="lost" ? 16-6*progress : 10*progress;
+  if(key==="lost") gap=16*progress;
+  const plug=middle-gap;
+  line([[plug-32,baseline],[plug-19,baseline]],colors.secondary,2);
+  fillShape([[plug-19,baseline-5],[plug-5,baseline-5],[plug,baseline-2],[plug,baseline+2],[plug-5,baseline+5],[plug-19,baseline+5]],colors.surface,highlight);
+  line([[middle+12,baseline-7],[middle,baseline-7],[middle,baseline+7],[middle+12,baseline+7]],colors.secondary,2);
+  line([[middle+13,baseline],[middle+30,baseline]],colors.secondary,2);
+  if(key==="lost"){
+   line([[middle-5,baseline-7],[middle-10,baseline],[middle-5,baseline],[middle-10,baseline+7]],highlight);
+  }
+ } else if(key==="prepare" || key==="refresh"){
+  // Sheet edges close into one stack during preparation; the index fans out on refresh.
+  const spread=key==="prepare" ? 9*(1-elapsed) : 9*elapsed;
+  for(let sheet=2;sheet>=0;sheet--){
+   const left=middle-14+(sheet-1)*spread;
+   const top=baseline-7+sheet*2;
+   fillShape([[left,top],[left+18,top],[left+23,top+5],[left+23,top+12],[left,top+12]],colors.surface,sheet===0?highlight:colors.line);
+   line([[left+4,top+7],[left+14,top+7]],colors.secondary);
+  }
+ } else if(key==="restart"){
+  const angle=-Math.PI*.5;
+  strokeArc(middle,baseline,8,angle+.58,angle+Math.PI*2-.58,colors.secondary,2);
+  line([[middle,baseline-12],[middle,baseline-1]],highlight,2);
+ } else if(key==="skipped"){
+  line([[middle-12,baseline-7],[middle+8,baseline-7],[middle+12,baseline-3],[middle+12,baseline+7],[middle-12,baseline+7],[middle-12,baseline-7]],colors.secondary);
+  line([[middle-5,baseline],[middle+5,baseline]],highlight,2);
  }
 }
 function drawStorage(key,seconds,colors,progress=1,originKey=key) {
  const alert=["lost","refused","mountFailed","skipped"].includes(key);
  const highlight=alert?colors.alert:colors.accent;
- const ease=progress*progress*(3-2*progress);
- const startSeat=cardPosition[originKey]??-1;
- const seat=startSeat+(cardPosition[key]-startSeat)*ease;
- const lift=key==="wait"||key==="lost"?6:0;
- const motion=reducedMotion.matches?0:1;
- const bob=motion*Math.sin(seconds*1.8)*(key==="wait"?2.5:.85);
- const entryLift=motion*Math.sin(ease*Math.PI)*10;
- const center=180+seat*52;
- const vertical=119-lift+bob-entryLift+pressure*3;
+ const seat=railPose(key,originKey,progress);
+ const center=railCenter+seat*railTravel;
  context.save();context.globalAlpha*=.48;
  for(let tick=0;tick<=20;tick++){
   const angle=Math.PI*(1.16+tick*.034);
@@ -400,8 +447,8 @@ function drawStorage(key,seconds,colors,progress=1,originKey=key) {
  }
  context.restore();
  print("STORAGE MODE",55,"bold 11px monospace",colors.secondary);
- drawDock(seat,colors,highlight,progress>.64 ? (progress-.64)/.36 : 0);
- drawCard(center,vertical,-.37+tilt*.44+motion*.045*Math.sin(seconds),-.22+pressure*.09,-.105+tilt*.075,colors,highlight,key,seconds);
+ drawDock(seat,colors,highlight,key,originKey,progress);
+ drawCard(center,cardHeight,-.37+tilt*.44,-.22,-.105+tilt*.075,colors,highlight,seat===-1?key:"",seconds);
  if(detailsOpen && key===sequence[position]){
   print(accessDetails[key][0],227,"600 22px system-ui",colors.ink);
   print(accessDetails[key][1],248,"11px monospace",colors.secondary);
@@ -414,16 +461,7 @@ function drawStorage(key,seconds,colors,progress=1,originKey=key) {
   context.strokeStyle=highlight;context.strokeRect(112,276,136,44);
   print("RETRY",303,"bold 12px monospace",colors.ink);
  }else{
-  // A breathing lock indicates a held connection. Only device work receives cycling marks.
-  const working=["prepare","refresh","restart","reclaim"].includes(key);
-  const phase=motion?seconds:0;
-  for(let mark=0;mark<5;mark++){
-   context.save();const pulse=(1+Math.cos(phase*5-mark*1.25))/2;
-   const held=mark===2 ? .78+.22*Math.sin(phase*2) : .28;
-   context.globalAlpha*=working ? .28+.72*pulse*pulse : held;
-   context.fillStyle=mark===2||working?highlight:colors.line;
-   context.fillRect(158+mark*10,289,mark===2?7:4,3);context.restore();
-  }
+  drawOperationMark(key,progress,colors,highlight);
  }
 }
 function drawStage(key,seconds,alpha,appearance,colors) {
@@ -485,9 +523,7 @@ function render(now) {
  if(!scrubbed)element("seam").value=Math.round(progress*100);
  context.fillStyle=colors.canvas;context.fillRect(0,0,360,360);nativeFrame(19,appearance);
  if(canInspect()){
-  const backgroundProgress=reducedMotion.matches?1:progress*progress*(3-2*progress);
-  const departed=cardPosition[previous]??cardPosition[key];
-  drawContactField(departed+(cardPosition[key]-departed)*backgroundProgress,motionTime/1000,colors);
+  drawContactField(railPose(key,previous,reducedMotion.matches?1:progress),motionTime/1000,colors);
  }
  const hasClip=Object.hasOwn(nativeStart,key);
  if ((!hasClip || reducedMotion.matches || scrubbed || element("loop").checked) && !nativeMotion.paused) nativeMotion.pause();
