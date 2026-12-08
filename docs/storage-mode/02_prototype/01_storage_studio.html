@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Storage Mode · DialOS</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--paper:#121519;--line:#3b4147;--muted:#afb8bb;--accent:#c0fe05}
+body{margin:0;background:var(--paper);color:#f5f6f8;font:16px/1.5 "Helvetica Neue",Arial,sans-serif}
+main,header{max-width:1120px;margin:auto;padding:0 30px} header{height:70px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}
+.brand{letter-spacing:-1px;font-size:22px;font-weight:750}.brand span{color:var(--accent)} nav{display:flex;gap:18px} a{color:inherit;text-underline-offset:4px}
+h1{font-size:clamp(44px,7vw,80px);letter-spacing:-.065em;line-height:1;margin:40px 0 12px} .intro{margin:0 0 28px;color:var(--muted);max-width:62ch}
+.studio{display:grid;grid-template-columns:minmax(340px,1.12fr) minmax(300px,1fr);border:1px solid var(--line)}
+.stage{background-color:#21262a;background-image:radial-gradient(#485051 1px,transparent 1px);background-size:15px 15px;display:grid;align-content:center;justify-items:center;padding:26px 8px;position:relative;gap:14px}
+.stage small,.caption,label,.owner{font:12px/1.45 ui-monospace,monospace;letter-spacing:.04em}.stage small{background:#21262a;color:#cad2ce;padding:3px 9px}
+canvas{border-radius:50%;width:min(360px,94%);height:auto;background:#060709;outline:6px solid #111416;touch-action:pan-y}
+canvas:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #85c9ff;outline-offset:3px}
+.panel{padding:24px;min-width:0}.panel h2{margin:9px 0 3px;font-size:27px;line-height:1.15}.panel p{margin:4px 0 12px;color:#c8d0d1;min-height:46px}.owner{color:var(--accent);display:block;padding-bottom:12px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}button,select{font:inherit;background:#21262a;border:1px solid #555e66;color:inherit;padding:8px 12px;border-radius:4px}
+button{cursor:pointer}button:disabled{opacity:.4;cursor:default}button.primary{background:var(--accent);color:#0c1105;border-color:transparent;font-weight:650}
+label{display:block;color:#ccd5d4}select{width:100%;font-size:14px;line-height:1.5}.settings{display:grid;grid-template-columns:1fr 1fr;gap:12px;border-top:1px solid var(--line);padding-top:14px;margin-top:15px}
+.settings select{display:block;margin-top:5px}input[type=range]{width:100%;accent-color:var(--accent)}.scrub{margin-top:13px}.scrub label{display:flex;justify-content:space-between;align-items:center}.scrub label span{display:flex;align-items:center;gap:5px}.trail{display:flex;gap:5px;margin:12px 0 24px;flex-wrap:wrap}.trail button{border:0;background:none;color:#abb3bb;padding:6px 8px;font-size:13px}.trail button[aria-current=step]{background:#293415;color:var(--accent)}
+section.notes{margin:36px 0}h2{letter-spacing:-.035em}dl{margin:0}dl>div{display:grid;grid-template-columns:170px 1fr;padding:12px 0;border-top:1px solid var(--line);gap:18px}dt{font-weight:650}dd{margin:0;color:#c9d0d3}p a,dd a{color:#c2d8a1}footer{color:var(--muted);border-top:1px solid var(--line);padding:20px 0 35px} .sr{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden}
+@media(max-width:750px){main,header{padding:0 16px}.studio{grid-template-columns:1fr}.stage{min-height:340px}.panel{padding:16px}.panel p{min-height:0}dl>div{grid-template-columns:1fr;gap:4px}h1{margin-top:24px}}
+</style></head><body>
+<header><div class="brand">DIAL <span>[OS]</span></div><nav><a href="#studio">Studio</a><a href="#overview">Overview</a></nav></header>
+<main><h1>Storage Mode</h1><p class="intro">Share the Disc’s microSD card with a computer, then return to your library. Explore the proposed handoff on the 360 × 360 display.</p>
+<div id="studio" class="studio"><div class="stage"><canvas id="disc" width="360" height="360" tabindex="0" aria-describedby="instructions" aria-label="Disc preview"></canvas><small id="instructions">Wheel or ← → to inspect stages</small></div>
+<div class="panel"><label for="scenario">Simulated session</label><select id="scenario"></select>
+<div aria-live="polite"><h2 id="title"></h2><p id="description"></p><span id="owner" class="owner"></span></div>
+<div class="controls"><button id="advance" class="primary"></button><button id="reset">Restart preview</button></div>
+<div class="settings"><label>Appearance<select id="appearance"><option>Dark Mode</option><option>Light Mode</option></select></label><label>Foreground<select id="foreground"><option>Visible</option><option>Ghost</option><option>Hidden</option></select></label></div>
+<div class="scrub"><label for="seam">Entry transition <span><input type="checkbox" id="loop" aria-label="Loop entry transition">Loop</span></label><input type="range" id="seam" min="0" max="100" value="100" aria-label="Scrub entry transition"></div>
+</div></div><div id="trail" class="trail" aria-label="Preview stages"></div>
+<section class="notes" id="overview"><h2>From stock to DialOS</h2><dl>
+<div><dt>Stock V2.57</dt><dd>Choose Settings → Operating Mode → Storage Mode, connect USB, and copy files. FiiO describes a right swipe to exit. The player’s normal entry path refuses to export if the local card cannot be unmounted. <a href="https://support.fiio.jp/hc/ja/articles/58147168768537">FiiO transfer guide</a></dd></div>
+<div><dt>Adapt</dt><dd>Enter from Home → Modes. Save the listening position, stop playback, finish card writes, and release the database, artwork workers, scanner and logs before USB export.</dd></div>
+<div><dt>Improve</dt><dd>Give the computer exclusive ownership until release is verified. Keep the Disc responsive and provide a recovery screen when a copy might have been interrupted.</dd></div>
+<div><dt>Simplify</dt><dd>Use one Storage Mode screen and one normal exit instruction. Eject on the computer. Home becomes available after DialOS regains the card.</dd></div>
+<div><dt>Add</dt><dd>Reuse Boot’s indexing and artwork refresh. Restore a surviving track paused at its saved position. A newly delivered, accepted UI build takes the reboot path and Boot performs the refresh once.</dd></div>
+<div><dt>Remove</dt><dd>Retire the fixed READY label, stale free-space readout, simulated copy progress and Back to Home shortcut during export. The Modes preview shows the existing launcher for comparison.</dd></div>
+</dl></section>
+<section class="notes"><h2>Standards and hardware checks</h2>
+<p>USB Mass Storage defines the host transport. Linux’s removable-media implementation supports a host eject that releases the backing device. The Disc needs a hardware trace to establish how V2.57 signals that release. The prototype’s host and device events are simulated. <a href="https://www.usb.org/sites/default/files/usbmassbulk_10.pdf">USB-IF transport specification</a> · <a href="https://docs.kernel.org/usb/mass-storage.html">Linux mass-storage documentation</a></p>
+<p>Finder offers Eject. Windows can cache writes under its Better performance policy. Keeping the card shared until the host releases it accommodates both. Pulling the cable may leave bytes on the computer that the Disc never received. <a href="https://support.apple.com/guide/mac-help/mchl027f1d66/mac">Apple storage guide</a> · <a href="https://learn.microsoft.com/en-us/windows/client-management/client-tools/change-default-removal-policy-external-storage-media">Microsoft removal policies</a></p>
+<p>The accepted-update simulation assumes the build is complete, compatible and authorized. The current development copy check establishes byte integrity. A production update needs independently trusted origin verification and a working recovery path. Boot selection on the deployed Disc still needs verification. <a href="https://datatracker.ietf.org/doc/html/rfc9019">IETF update architecture</a></p></section>
+<footer>Home, Modes and Boot frames come from the DialOS renderer. Storage screens are proposed designs. <a href="../01_brainstorm/01_concepts_brief.md">Read the reviewed concept</a></footer>
+</main><script>
+const element = id => document.getElementById(id);
+const disc = element("disc");
+const context = disc.getContext("2d");
+const frames = new Image();
+frames.src = "02_device_frames.png";
+const stageDefinitions = {
+ home:["Home","Open Modes from the Home carousel.","Disc","Open Modes"],
+ modes:["Modes","Select the USB Storage row.","Disc","Select Storage Mode"],
+ prepare:["Preparing card","Save the listening position, stop playback and drain all card work. A successful unmount permits sharing.","Disc","Simulate unmount"],
+ wait:["Connect USB","The card is released locally. Connect a USB data cable to the computer.","Reserved for USB","Connect computer"],
+ shared:["Card shared","Copy music on the computer. Device navigation cannot end this session.","Computer","Eject on computer"],
+ reclaim:["Reclaiming card","Verify host release, detach USB storage and remount the same card.","Returning to Disc","Simulate remount"],
+ refresh:["Updating library","Reconcile the catalog and refresh artwork as during Boot.","Disc","Finish refresh"],
+ paused:["Home · paused","Night Drive is ready at 1:22. The listener presses Play to resume.","Disc","Session complete"],
+ idle:["Home · idle","The previous recording was removed or replaced. The library is available and the player stays idle.","Disc","Session complete"],
+ lost:["USB disconnected","The last copy may be incomplete. Keep local card access blocked until USB has released the media.","Unconfirmed","Verify USB detached"],
+ refused:["Card busy","A local reader still holds the card. USB sharing has not started.","Disc","Retry preparation"],
+ mountFailed:["Card unavailable","USB released the card, but the local remount failed. Keep scans and playback stopped.","Offline","Retry remount"],
+ skipped:["Update skipped","The candidate build could not be accepted. Keep the current UI and refresh the music library.","Disc","Refresh library"],
+ restart:["Restarting to update","A new build was accepted after a clean eject. Restart the device before refreshing the library.","Disc","Simulate reboot"],
+ boot:["Boot","Normal Boot refreshes the catalog and artwork once and restores the listening position paused.","Disc","Finish Boot"]
+};
+const start = ["home","modes","prepare"];
+const connected = [...start,"wait","shared"];
+const sessions = {
+ "Music transfer":[...connected,"reclaim","refresh","paused"],
+ "Previous track removed":[...connected,"reclaim","refresh","idle"],
+ "New UI build":[...connected,"reclaim","restart","boot","paused"],
+ "Invalid UI build":[...connected,"reclaim","skipped","refresh","paused"],
+ "Unexpected cable pull":[...connected,"lost","reclaim","refresh","paused"],
+ "Card busy on entry":[...start,"refused","prepare","wait","shared","reclaim","refresh","paused"],
+ "Remount failure":[...connected,"reclaim","mountFailed","reclaim","refresh","paused"]
+};
+const copy = {
+ prepare:["Preparing card","Saving playback and closing files"],
+ wait:["Connect USB","Use a data cable"],
+ shared:["Card shared","Eject on your computer"],
+ reclaim:["Reclaiming card","Checking access to microSD"],
+ refresh:["Updating library","Checking tracks and artwork"],
+ lost:["USB disconnected","The last copy may be incomplete"],
+ refused:["Card busy","Close card activity and retry"],
+ mountFailed:["Card unavailable","Could not remount microSD"],
+ skipped:["Update skipped","Continuing with current build"],
+ restart:["Restarting","Applying UI update"]
+};
+const palette = [
+ {canvas:"#060709",surface:"#12151b",ink:"#f5f6f8",secondary:"#8d96a6",line:"#485060",accent:"#c0fe05",alert:"#ff2e17"},
+ {canvas:"#e6e8eb",surface:"#d6d9df",ink:"#2e3238",secondary:"#626a76",line:"#828a96",accent:"#e85a24",alert:"#cc3124"}
+];
+let sequence = sessions["Music transfer"];
+let position = 0;
+let began = performance.now();
+let scrubbed = false;
+let wheelTime = -1000;
+const scenario = element("scenario");
+for (const name of Object.keys(sessions)) scenario.add(new Option(name,name));
+function selectStage(index) {
+ position = Math.min(sequence.length-1,Math.max(0,index));
+ began = performance.now(); scrubbed = false;
+ const key = sequence[position];
+ const [title,description,owner,action] = stageDefinitions[key];
+ element("title").textContent = title;
+ const interruptedReturn = key === "reclaim" && sequence[position-1] === "lost";
+ element("description").textContent = interruptedReturn
+  ? "Verify the USB device has detached, then check whether DialOS can remount the card. Skip updates on this interrupted session."
+  : description;
+ element("owner").textContent = "Card ownership · " + owner;
+ disc.setAttribute("aria-label",title + ". " + element("description").textContent);
+ element("advance").textContent = key === "shared" && sequence[position+1] === "lost" ? "Pull cable" : action;
+ element("advance").disabled = position === sequence.length-1;
+ const trail = element("trail"); trail.replaceChildren();
+ sequence.forEach((stage,index) => {
+  const button = document.createElement("button"); button.textContent = stageDefinitions[stage][0];
+  if(index === position) button.setAttribute("aria-current","step");
+  button.onclick = () => selectStage(index); trail.append(button);
+ });
+}
+scenario.onchange = () => {sequence = sessions[scenario.value]; selectStage(0)};
+element("advance").onclick = () => selectStage(position+1);
+element("reset").onclick = () => selectStage(0);
+element("seam").oninput = () => {scrubbed = true; element("loop").checked = false};
+element("loop").onchange = () => {scrubbed = false; began = performance.now()};
+disc.onkeydown = event => {
+ if (["ArrowRight","ArrowLeft"].includes(event.key)) {
+  event.preventDefault();selectStage(position + (event.key === "ArrowRight" ? 1 : -1));
+ }
+};
+disc.addEventListener("wheel", event => {
+ event.preventDefault();
+ if(performance.now()-wheelTime > 200 && Math.abs(event.deltaY)>1){
+  wheelTime=performance.now();selectStage(position+Math.sign(event.deltaY));
+ }
+},{passive:false});
+disc.onclick = event => {
+ const bounds=disc.getBoundingClientRect();
+ const vertical=(event.clientY-bounds.top)*360/bounds.height;
+ const horizontal=(event.clientX-bounds.left)*360/bounds.width;
+ const key=sequence[position];
+ if ((key==="home" && Math.abs(horizontal-180)<60 && Math.abs(vertical-148)<60) ||
+     (key==="modes" && Math.abs(horizontal-180)<100 && Math.abs(vertical-170)<22) ||
+     (["refused","mountFailed"].includes(key) && Math.abs(horizontal-180)<75 && Math.abs(vertical-258)<23)) selectStage(position+1);
+};
+function nativeFrame(number,appearance) {
+ if(!frames.complete || !frames.naturalWidth) return;
+ const index = number+20*appearance;
+ context.drawImage(frames,index%5*360,Math.floor(index/5)*360,360,360,0,0,360,360);
+}
+function line(points,color,width=1) {
+ context.beginPath(); context.moveTo(...points[0]);
+ for(const point of points.slice(1))context.lineTo(...point);
+ context.strokeStyle=color;context.lineWidth=width;context.stroke();
+}
+function print(text,vertical,font,color){
+ context.font=font;context.textAlign="center";context.fillStyle=color;context.fillText(text,180,vertical);
+}
+function drawStorage(key,seconds,colors) {
+ const alert=["lost","refused","mountFailed","skipped"].includes(key);
+ const highlight=alert ? colors.alert : colors.accent;
+ print("USB STORAGE",53,"bold 11px monospace",colors.secondary);
+ line([[106,75],[254,75]],colors.line);
+ for(const edge of [106,254])line([[edge,72],[edge,78]],colors.secondary);
+ // Removable-card silhouette with exposed contacts.
+ const outline=[[161,143],[161,111],[174,98],[197,98],[199,100],[199,143],[161,143]];
+ context.fillStyle=colors.surface;context.beginPath();
+ for(const [index,point] of outline.entries())index ? context.lineTo(...point) : context.moveTo(...point);
+ context.fill();line(outline,highlight,2);
+ for(let contact=0;contact<4;contact++)line([[178+4*contact,101],[178+4*contact,111]],highlight,2);
+ print(copy[key][0],189,"600 25px system-ui",colors.ink);
+ print(copy[key][1],217,"12px monospace",colors.secondary);
+ if (key==="refused" || key==="mountFailed"){
+  context.strokeStyle=highlight;context.strokeRect(109,236,142,44);print("RETRY",262,"bold 12px monospace",colors.ink);
+ } else if (["prepare","reclaim","refresh","restart"].includes(key)) {
+  for(let tick=0;tick<5;tick++){
+   context.fillStyle=(Math.floor(seconds*5)%5===tick) ? highlight : colors.line;
+   context.fillRect(158+tick*10,253,5,5);
+  }
+ }
+}
+function drawStage(key,seconds,alpha,appearance,colors) {
+ context.save();context.globalAlpha=alpha;
+ if (["home","modes","paused","idle","boot"].includes(key)) {
+  nativeFrame({home:0,modes:15,paused:16,idle:17,boot:18}[key],appearance);
+  if(key==="idle"){
+   context.fillStyle=colors.canvas;context.fillRect(68,267,224,23);
+   print("Previous track unavailable",281,"11px monospace",colors.secondary);
+  }
+ } else drawStorage(key,seconds,colors);
+ context.restore();
+}
+function render(now) {
+ const appearance=element("appearance").selectedIndex;
+ const foreground=[1,.24,0][element("foreground").selectedIndex];
+ const colors=palette[appearance], key=sequence[position];
+ const duration=key==="modes" ? 620 : 260;
+ const elapsed=now-began;
+ const progress=element("loop").checked ? Math.min(1,(elapsed%(duration+650))/duration) :
+  scrubbed ? Number(element("seam").value)/100 : Math.min(1,elapsed/duration);
+ if(!scrubbed)element("seam").value=Math.round(progress*100);
+ context.fillStyle=colors.canvas;context.fillRect(0,0,360,360);nativeFrame(19,appearance);
+ if(key==="modes"){
+  context.globalAlpha=foreground;nativeFrame(Math.round(progress*15),appearance);context.globalAlpha=1;
+ } else if (position>0 && progress<1){
+  drawStage(progress<.5 ? sequence[position-1] : key,now/1000,foreground,appearance,colors);
+  context.fillStyle=colors.accent;
+  const height=360*(1-Math.abs(2*progress-1));
+  context.fillRect(0,progress<.5 ? 0 : 360-height,360,height);
+ } else drawStage(key,now/1000,foreground,appearance,colors);
+ requestAnimationFrame(render);
+}
+selectStage(0); requestAnimationFrame(render);
+</script></body></html>
