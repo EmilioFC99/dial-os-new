@@ -917,7 +917,7 @@ const uint16_t *now_playing_media_get_active_cover(struct now_playing_media *med
         }
     }
     if (fallback_cache != NULL) {
-        const uint16_t *thumb = library_cover_cache_lookup_or_load_disk(fallback_cache, album_uid);
+        const uint16_t *thumb = library_cover_cache_lookup(fallback_cache, album_uid);
         if (thumb != NULL && size_out != NULL) {
             *size_out = LIBRARY_COVER_SIZE_PX;
         }
@@ -952,7 +952,7 @@ const uint16_t *now_playing_media_get_peek_cover(struct now_playing_media *media
         }
     }
     if (fallback_cache != NULL) {
-        const uint16_t *thumb = library_cover_cache_lookup_or_load_disk(fallback_cache, album_uid);
+        const uint16_t *thumb = library_cover_cache_lookup(fallback_cache, album_uid);
         if (thumb != NULL && size_out != NULL) {
             *size_out = LIBRARY_COVER_SIZE_PX;
         }

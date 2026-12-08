@@ -688,7 +688,7 @@ static void draw_details_lyrics_badge_and_banner(
 
 static void draw_details_sheet(const struct framebuffer_surface *surface,
                                const struct now_playing_controller *controller,
-                               struct library_cover_cache *cover_cache,
+                               const uint16_t *active_cover, uint32_t cover_size,
                                const struct appearance_palette *palette) {
     float progress = controller->details_sheet_progress;
     if (progress <= ALPHA_VISIBILITY_THRESHOLD || controller->engine == NULL) {
@@ -706,15 +706,11 @@ static void draw_details_sheet(const struct framebuffer_surface *surface,
     render_draw_chamfer_plate_stroked_aa(surface, 56.0f, 70.0f + sheet_offset_y, 248.0f, 68.0f,
                                          8.0f, 1.2f, palette->hairline_strong, ease);
 
-    const uint16_t *thumb =
-        (cover_cache != NULL && track->album_uid != 0ull)
-            ? library_cover_cache_lookup_or_load_disk(cover_cache, track->album_uid)
-            : NULL;
-    if (thumb != NULL) {
+    if (active_cover != NULL) {
         struct clip_rect thumb_clip = {66, (int32_t)(81.0f + sheet_offset_y), 112,
                                        (int32_t)(127.0f + sheet_offset_y)};
-        render_blit_rgb565_scaled_clipped(surface, thumb, LIBRARY_COVER_SIZE_PX,
-                                          LIBRARY_COVER_SIZE_PX, 66.0f, 81.0f + sheet_offset_y,
+        render_blit_rgb565_scaled_clipped(surface, active_cover, cover_size,
+                                          cover_size, 66.0f, 81.0f + sheet_offset_y,
                                           46.0f, 46.0f, &thumb_clip, ease);
     } else {
         render_draw_filled_rect_alpha(surface, 66.0f, 81.0f + sheet_offset_y, 46.0f, 46.0f,
@@ -1093,7 +1089,7 @@ void render_draw_now_playing_frame(const struct framebuffer_surface *surface,
         draw_seek_and_edge_ring(surface, controller, palette);
         draw_quick_actions(surface, controller, palette, is_dark);
         draw_playlist_picker(surface, controller, is_dark);
-        draw_details_sheet(surface, controller, cover_cache, palette);
+        draw_details_sheet(surface, controller, active_cover, active_size, palette);
         draw_queue_sheet(surface, controller, palette);
         draw_volume_hud(surface, controller, palette);
     }
