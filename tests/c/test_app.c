@@ -1965,6 +1965,8 @@ static void test_queue_gesture_frame_logging(void) {
     }
     fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
     app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_TRUE(runtime.composition_pixels != NULL);
+    TEST_ASSERT_TRUE(memcmp(runtime.composition_pixels, fake.pixels, sizeof(fake.pixels)) == 0);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing down") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing up") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "phase=queue_rim frames=2 max_gap_ms=40 ") != NULL);

@@ -610,8 +610,17 @@ static bool render_home_screen(struct app_runtime *runtime) {
         render_draw_keyboard_frame(&surface, &runtime->keyboard, runtime->appearance_mode);
     } else if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
         runtime->library_covers.disk_timing = measure_queue ? &artwork_timing : NULL;
-        render_draw_now_playing_frame(&surface, &runtime->now_playing, &runtime->library_covers,
+        /* Queue plates blend with the vinyl on every row. Compose in RAM to avoid
+         * reading the mapped display for each translucent pixel. */
+        struct framebuffer_surface draw_surface = surface;
+        if (measure_queue) {
+            draw_surface = composition_surface(runtime, &surface);
+        }
+        render_draw_now_playing_frame(&draw_surface, &runtime->now_playing, &runtime->library_covers,
                                       runtime->appearance_mode);
+        if (draw_surface.pixels != surface.pixels) {
+            copy_composed_frame(&surface, draw_surface.pixels);
+        }
         runtime->library_covers.disk_timing = NULL;
     } else {
         if (runtime->home.active_screen == ACTIVE_SCREEN_LIBRARY_SHELL) {
