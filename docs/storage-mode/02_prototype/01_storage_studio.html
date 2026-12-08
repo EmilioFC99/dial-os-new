@@ -21,11 +21,11 @@ section.notes{margin:36px 0}h2{letter-spacing:-.035em}dl{margin:0}dl>div{display
 @media(max-width:750px){main,header{padding:0 16px}.studio{grid-template-columns:1fr}.stage{min-height:340px}.panel{padding:16px}.panel p{min-height:0}dl>div{grid-template-columns:1fr;gap:4px}h1{margin-top:24px}}
 </style></head><body>
 <header><div class="brand">DIAL <span>[OS]</span></div><nav><a href="#studio">Studio</a><a href="#overview">Overview</a></nav></header>
-<main><h1>Storage Mode</h1><p class="intro">Share the Disc’s microSD card with a computer, then return to your library. Watch the card move between the Disc and USB. Tap it to check who has access.</p>
+<main><h1>Storage Mode</h1><p class="intro">Share the Disc’s microSD card with a computer, then return to your library. The preview plays the full handoff automatically. USB events and library work use simulated timing.</p>
 <div id="studio" class="studio"><div class="stage"><canvas id="disc" width="360" height="360" tabindex="0" aria-describedby="instructions" aria-label="Disc preview"></canvas><span class="sr" id="inspection" aria-live="polite"></span><small id="instructions">Tap the card for details · Drag to tilt</small></div>
 <div class="panel"><label for="scenario">Simulated session</label><select id="scenario"></select>
 <div aria-live="polite"><h2 id="title"></h2><p id="description"></p><span id="owner" class="owner"></span></div>
-<div class="controls"><button id="advance" class="primary"></button><button id="reset">Replay from Home</button></div>
+<div class="controls"><button id="play" class="primary">Pause session</button><button id="advance"></button><button id="reset">Replay from Home</button></div>
 <div class="settings"><label>Appearance<select id="appearance"><option>Dark Mode</option><option>Light Mode</option></select></label><label>Foreground<select id="foreground"><option>Visible</option><option>Ghost</option><option>Hidden</option></select></label></div>
 <div class="scrub"><label for="seam">Entry transition <span><input type="checkbox" id="loop" aria-label="Loop entry transition">Loop</span></label><input type="range" id="seam" min="0" max="100" value="100" aria-label="Scrub entry transition"></div>
 </div></div><div id="trail" class="trail" aria-label="Preview stages"></div>
@@ -41,7 +41,7 @@ section.notes{margin:36px 0}h2{letter-spacing:-.035em}dl{margin:0}dl>div{display
 <p>USB Mass Storage defines the host transport. Linux’s removable-media implementation supports a host eject that releases the backing device. The Disc needs a hardware trace to establish how V2.57 signals that release. The prototype’s host and device events are simulated. <a href="https://www.usb.org/sites/default/files/usbmassbulk_10.pdf">USB-IF transport specification</a> · <a href="https://docs.kernel.org/usb/mass-storage.html">Linux mass-storage documentation</a></p>
 <p>Finder offers Eject. Windows can cache writes under its Better performance policy. Keeping the card shared until the host releases it accommodates both. Pulling the cable may leave bytes on the computer that the Disc never received. <a href="https://support.apple.com/guide/mac-help/mchl027f1d66/mac">Apple storage guide</a> · <a href="https://learn.microsoft.com/en-us/windows/client-management/client-tools/change-default-removal-policy-external-storage-media">Microsoft removal policies</a></p>
 <p>The accepted-update simulation assumes the build is complete, compatible and authorized. The current development copy check establishes byte integrity. A production update needs independently trusted origin verification and a working recovery path. Boot selection on the deployed Disc still needs verification. <a href="https://datatracker.ietf.org/doc/html/rfc9019">IETF update architecture</a></p></section>
-<footer>Home, Modes and Boot frames come from the DialOS renderer. Storage screens are proposed designs. <a href="../01_brainstorm/01_concepts_brief.md">Read the reviewed concept</a></footer>
+<footer>Home, Modes and Boot play at their native choreography timings using 60 fps captures from the DialOS renderer. Storage screens are proposed designs. <a href="../01_brainstorm/01_concepts_brief.md">Read the reviewed concept</a></footer>
 </main><script>
 const element = id => document.getElementById(id);
 const disc = element("disc");
@@ -94,14 +94,29 @@ const palette = [
 ];
 let sequence = sessions["Music transfer"];
 let position = 0;
-let began = performance.now();
+// Simulated dwell times include the transition. Real host and card events determine device timing.
+const stageLength = {home:2000,modes:1500,prepare:1700,wait:1800,shared:3300,reclaim:1400,
+ refresh:1950,paused:2500,idle:2500,lost:2800,refused:2300,mountFailed:2400,skipped:2100,restart:1600,boot:5250};
+const nativeStart = {home:0,modes:2,boot:3.5,paused:8.75,idle:11.25};
+const nativeMotion = document.createElement("video");
+nativeMotion.muted = true;
+nativeMotion.playsInline = true;
+nativeMotion.preload = "auto";
+nativeMotion.src = "03_native_motion.mp4";
+let automatic = true;
+let frozen = false;
+let stageElapsed = 0;
+let motionTime = 0;
+let previousClip = null;
+let pendingPlayback = false;
+let playbackBlocked = false;
 let scrubbed = false;
 let wheelTime = -1000;
 const scenario = element("scenario");
 for (const name of Object.keys(sessions)) scenario.add(new Option(name,name));
 function selectStage(index) {
  position = Math.min(sequence.length-1,Math.max(0,index));
- began = performance.now(); scrubbed = false;
+ stageElapsed = 0; scrubbed = false; previousClip = null;
  const key = sequence[position];
  const [title,description,owner,action] = stageDefinitions[key];
  element("title").textContent = title;
@@ -119,14 +134,56 @@ function selectStage(index) {
  sequence.forEach((stage,index) => {
   const button = document.createElement("button"); button.textContent = stageDefinitions[stage][0];
   if(index === position) button.setAttribute("aria-current","step");
-  button.onclick = () => selectStage(index); trail.append(button);
+  button.onclick = () => inspectStage(index); trail.append(button);
  });
 }
-scenario.onchange = () => {sequence = sessions[scenario.value]; selectStage(0)};
-element("advance").onclick = () => selectStage(position+1);
-element("reset").onclick = () => selectStage(0);
-element("seam").oninput = () => {scrubbed = true; element("loop").checked = false};
-element("loop").onchange = () => {scrubbed = false; began = performance.now()};
+function setPlayback(playing, freeze = false) {
+ automatic = playing;
+ frozen = freeze;
+ lastPaint = performance.now();
+ element("play").textContent = playing ? "Pause session" : "Play session";
+ element("advance").hidden = playing;
+ if (playing) {
+  playbackBlocked=false;
+  element("loop").checked=false;
+  if (scrubbed) stageElapsed=Number(element("seam").value)*transitionDuration()/100;
+  scrubbed=false;
+ }
+}
+function inspectStage(index) {
+ element("loop").checked=false;
+ setPlayback(false);
+ selectStage(index);
+}
+function replay() {
+ selectStage(0);
+ setPlayback(true);
+}
+function advanceTimeline(milliseconds) {
+ if (frozen) return;
+ stageElapsed+=milliseconds;
+ motionTime+=milliseconds;
+ if (automatic && stageElapsed>=stageLength[sequence[position]]) {
+  const remainder=stageElapsed-stageLength[sequence[position]];
+  selectStage((position+1)%sequence.length);
+  stageElapsed=remainder;
+ }
+}
+function transitionDuration() {
+ const key=sequence[position];
+ if (key==="modes") return 620;
+ return canInspect() && Object.hasOwn(cardPosition,sequence[position-1]) ? 300 : 260;
+}
+scenario.onchange = () => {sequence = sessions[scenario.value]; replay()};
+element("play").onclick = () => setPlayback(!automatic,automatic);
+element("advance").onclick = () => inspectStage(position+1);
+element("reset").onclick = replay;
+element("seam").oninput = () => {setPlayback(false); scrubbed=true; element("loop").checked=false};
+element("loop").onchange = () => {setPlayback(false); scrubbed=false; stageElapsed=0};
+document.addEventListener("visibilitychange",()=>{
+ lastPaint=performance.now();
+ if(document.hidden) nativeMotion.pause();
+});
 disc.onkeydown = event => {
  if (canInspect() && ["Enter"," ","Escape"].includes(event.key)) {
   event.preventDefault();
@@ -134,13 +191,13 @@ disc.onkeydown = event => {
   return;
  }
  if (["ArrowRight","ArrowLeft"].includes(event.key)) {
-  event.preventDefault();selectStage(position + (event.key === "ArrowRight" ? 1 : -1));
+  event.preventDefault();inspectStage(position + (event.key === "ArrowRight" ? 1 : -1));
  }
 };
 disc.addEventListener("wheel", event => {
  event.preventDefault();
  if(performance.now()-wheelTime > 200 && Math.abs(event.deltaY)>1){
-  wheelTime=performance.now();selectStage(position+Math.sign(event.deltaY));
+  wheelTime=performance.now();inspectStage(position+Math.sign(event.deltaY));
  }
 },{passive:false});
 disc.onclick = event => {
@@ -150,7 +207,7 @@ disc.onclick = event => {
  const key=sequence[position];
  if ((key==="home" && Math.abs(horizontal-180)<60 && Math.abs(vertical-148)<60) ||
      (key==="modes" && Math.abs(horizontal-180)<100 && Math.abs(vertical-170)<22) ||
-     (["refused","mountFailed"].includes(key) && Math.abs(horizontal-180)<68 && Math.abs(vertical-298)<22)) selectStage(position+1);
+     (["refused","mountFailed"].includes(key) && Math.abs(horizontal-180)<68 && Math.abs(vertical-298)<22)) inspectStage(position+1);
 };
 function nativeFrame(number,appearance) {
  if(!frames.complete || !frames.naturalWidth) return;
@@ -191,6 +248,7 @@ function describeDisc() {
 }
 function toggleDetails() {
  if (!canInspect()) return;
+ if (automatic) setPlayback(false);
  detailsOpen = !detailsOpen;
  describeDisc();
 }
@@ -205,7 +263,8 @@ disc.onpointerdown = event => {
  if (!event.isPrimary || event.button!==0 || !canInspect()) return;
  const point=discPoint(event);
  if (!onCard(point)) return;
- lastContact={...point,time:performance.now()};
+ if (automatic) setPlayback(false);
+ lastContact={...point,time:motionTime};
  touch={id:event.pointerId,start:point,point,travel:0};
  disc.setPointerCapture(event.pointerId);
 };
@@ -378,19 +437,49 @@ function drawStage(key,seconds,alpha,appearance,colors) {
  } else drawStorage(key,seconds,colors);
  context.restore();
 }
+function paintNativeMotion(key,appearance,opacity,elapsed) {
+ if (!(key in nativeStart) || reducedMotion.matches || scrubbed || element("loop").checked ||
+     nativeMotion.readyState < HTMLMediaElement.HAVE_METADATA) return false;
+ const start=nativeStart[key];
+ const lastFrame=start+stageLength[key]/1000-1/60;
+ const desired=Math.min(lastFrame,start+elapsed/1000);
+ const running=!frozen && !document.hidden && desired<lastFrame;
+ const drift=Math.abs(nativeMotion.currentTime-desired);
+ if (!running && !nativeMotion.paused) nativeMotion.pause();
+ if (!nativeMotion.seeking && (previousClip!==key || drift>(running && !playbackBlocked ? .09 : .018))) {
+  previousClip=key;
+  nativeMotion.currentTime=desired;
+ }
+ if (running && nativeMotion.paused && !pendingPlayback && !playbackBlocked) {
+  pendingPlayback=true;
+  nativeMotion.play().catch(error=>{if(error.name!=="AbortError") playbackBlocked=true})
+   .finally(()=>{pendingPlayback=false});
+ }
+ if (nativeMotion.readyState<HTMLMediaElement.HAVE_CURRENT_DATA ||
+     nativeMotion.currentTime<start-.02 || nativeMotion.currentTime>lastFrame+.04) return false;
+ context.save();context.globalAlpha=opacity;
+ context.drawImage(nativeMotion,appearance*360,0,360,360,0,0,360,360);
+ if(key==="idle"){
+  context.fillStyle=palette[appearance].canvas;context.fillRect(68,267,224,23);
+  print("Previous track unavailable",281,"11px monospace",palette[appearance].secondary);
+ }
+ context.restore();
+ return true;
+}
 function render(now) {
  const appearance=element("appearance").selectedIndex;
  const foreground=[1,.24,0][element("foreground").selectedIndex];
+ const frameSeconds=document.hidden ? 0 : Math.max(0,Math.min(.05,(now-lastPaint)/1000));
+ advanceTimeline(frameSeconds*1000);
  const colors=palette[appearance], key=sequence[position];
- const frameSeconds=Math.min(.05,(now-lastPaint)/1000);
  lastPaint=now;
  const targetTilt=touch ? Math.max(-1,Math.min(1,(touch.point.horizontal-touch.start.horizontal)/55)) : 0;
  const response=1-Math.exp(-18*frameSeconds);
  tilt+=(targetTilt-tilt)*response;pressure+=((touch?1:0)-pressure)*response;
  const previous=sequence[position-1];
  const storageSeam=canInspect() && Object.hasOwn(cardPosition,previous);
- const duration=key==="modes" ? 620 : storageSeam ? 300 : 260;
- const elapsed=now-began;
+ const duration=transitionDuration();
+ const elapsed=stageElapsed;
  const progress=element("loop").checked ? Math.min(1,(elapsed%(duration+650))/duration) :
   scrubbed ? Number(element("seam").value)/100 : Math.min(1,elapsed/duration);
  if(!scrubbed)element("seam").value=Math.round(progress*100);
@@ -398,21 +487,34 @@ function render(now) {
  if(canInspect()){
   const backgroundProgress=reducedMotion.matches?1:progress*progress*(3-2*progress);
   const departed=cardPosition[previous]??cardPosition[key];
-  drawContactField(departed+(cardPosition[key]-departed)*backgroundProgress,now/1000,colors);
+  drawContactField(departed+(cardPosition[key]-departed)*backgroundProgress,motionTime/1000,colors);
  }
- if(key==="modes"){
-  context.globalAlpha=foreground;nativeFrame(Math.round(progress*15),appearance);context.globalAlpha=1;
+ const hasClip=Object.hasOwn(nativeStart,key);
+ if ((!hasClip || reducedMotion.matches || scrubbed || element("loop").checked) && !nativeMotion.paused) nativeMotion.pause();
+ const nativeDrawn=hasClip && paintNativeMotion(key,appearance,foreground,elapsed);
+ if(nativeDrawn){
+  if ((key==="idle" || key==="paused") && previous!=="boot" && progress<1) {
+   context.fillStyle=colors.accent;
+   if(progress<.5) {
+    nativeFrame(19,appearance);
+    drawContactField(cardPosition[previous],motionTime/1000,colors);
+    drawStage(previous,motionTime/1000,foreground,appearance,colors);
+   }
+   context.fillRect(0,progress<.5 ? 0 : 360*(2*progress-1),360,360*(1-Math.abs(2*progress-1)));
+  }
+ } else if(key==="modes"){
+  context.globalAlpha=foreground;nativeFrame(Math.round((reducedMotion.matches?1:progress)*15),appearance);context.globalAlpha=1;
  } else if(storageSeam){
   context.save();context.globalAlpha=foreground;
-  drawStorage(key,now/1000,colors,reducedMotion.matches?1:progress,previous);
+  drawStorage(key,motionTime/1000,colors,reducedMotion.matches?1:progress,previous);
   context.restore();
  } else if (position>0 && progress<1 && !reducedMotion.matches){
-  drawStage(progress<.5 ? sequence[position-1] : key,now/1000,foreground,appearance,colors);
+  drawStage(progress<.5 ? sequence[position-1] : key,motionTime/1000,foreground,appearance,colors);
   context.fillStyle=colors.accent;
   const height=360*(1-Math.abs(2*progress-1));
   context.fillRect(0,progress<.5 ? 0 : 360-height,360,height);
- } else drawStage(key,now/1000,foreground,appearance,colors);
+ } else drawStage(key,motionTime/1000,foreground,appearance,colors);
  requestAnimationFrame(render);
 }
-selectStage(sequence.indexOf("shared")); began-=300; requestAnimationFrame(render);
+replay(); requestAnimationFrame(render);
 </script></body></html>
