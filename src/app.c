@@ -554,6 +554,17 @@ static void copy_quick_seek_frame(const struct framebuffer_surface *display_surf
     }
 }
 
+static enum now_playing_frame_phase now_playing_frame_phase(
+    const struct now_playing_controller *controller) {
+    if (!controller->queue_sheet_open && controller->queue_sheet_progress <= ALPHA_VISIBILITY_THRESHOLD) {
+        return NOW_PLAYING_OUTSIDE_QUEUE;
+    }
+    if (controller->pointer_mode == NP_PTR_QUEUE_RIM) {
+        return NOW_PLAYING_QUEUE_RIM;
+    }
+    return controller->pointer_active ? NOW_PLAYING_QUEUE_TOUCH : NOW_PLAYING_QUEUE_REST;
+}
+
 static bool render_home_screen(struct app_runtime *runtime) {
     const struct platform_operations *platform = runtime->platform;
     uint64_t frame_start_nanoseconds = platform->monotonic_ns(platform->context);
@@ -570,12 +581,18 @@ static bool render_home_screen(struct app_runtime *runtime) {
         .monotonic_ns = platform->monotonic_ns,
         .context = platform->context,
     };
+    bool measure_queue = !runtime->keyboard.active &&
+        runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL &&
+        runtime->now_playing.engine != NULL && runtime->now_playing.engine->has_active_track &&
+        runtime->now_playing.queue_sheet_progress > ALPHA_VISIBILITY_THRESHOLD;
     if (runtime->keyboard.active) {
         runtime->perf_window_keyboard_frames++;
         render_draw_keyboard_frame(&surface, &runtime->keyboard, runtime->appearance_mode);
     } else if (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL) {
+        runtime->library_covers.disk_timing = measure_queue ? &artwork_timing : NULL;
         render_draw_now_playing_frame(&surface, &runtime->now_playing, &runtime->library_covers,
                                       runtime->appearance_mode);
+        runtime->library_covers.disk_timing = NULL;
     } else {
         if (runtime->home.active_screen == ACTIVE_SCREEN_LIBRARY_SHELL) {
             const struct library_view_frame *view =
@@ -617,6 +634,20 @@ static bool render_home_screen(struct app_runtime *runtime) {
         return false;
     }
     uint64_t frame_end_nanoseconds = platform->monotonic_ns(platform->context);
+    if (measure_queue) {
+        struct now_playing_frame_timing *timing =
+            &runtime->now_playing_timings[now_playing_frame_phase(&runtime->now_playing)];
+        timing->queue_layer_frames++;
+        timing->total_vinyl_nanoseconds += artwork_timing.vinyl_nanoseconds;
+        timing->total_queue_sheet_nanoseconds += artwork_timing.queue_sheet_nanoseconds;
+        uint64_t render_duration = frame_end_nanoseconds - frame_start_nanoseconds;
+        if (render_duration > timing->longest_render_nanoseconds) {
+            timing->longest_render_nanoseconds = render_duration;
+            timing->longest_render_uptime_ms = runtime_uptime_ms(runtime, frame_end_nanoseconds);
+            timing->longest_render_vinyl_nanoseconds = artwork_timing.vinyl_nanoseconds;
+            timing->longest_render_sheet_nanoseconds = artwork_timing.queue_sheet_nanoseconds;
+        }
+    }
     if (!runtime->home_first_presentation_logged) {
         runtime->home_first_presentation_logged = true;
         log_backlight_sample(runtime, "home_first_presented");
@@ -746,17 +777,6 @@ static void log_albums_frame_timing(struct app_runtime *runtime, uint64_t now_na
     }
 }
 
-static enum now_playing_frame_phase now_playing_frame_phase(
-    const struct now_playing_controller *controller) {
-    if (!controller->queue_sheet_open && controller->queue_sheet_progress <= ALPHA_VISIBILITY_THRESHOLD) {
-        return NOW_PLAYING_OUTSIDE_QUEUE;
-    }
-    if (controller->pointer_mode == NP_PTR_QUEUE_RIM) {
-        return NOW_PLAYING_QUEUE_RIM;
-    }
-    return controller->pointer_active ? NOW_PLAYING_QUEUE_TOUCH : NOW_PLAYING_QUEUE_REST;
-}
-
 static void log_now_playing_frame_timings(struct app_runtime *runtime, uint64_t now_nanoseconds) {
     static const char *const phase_names[NOW_PLAYING_PHASE_COUNT] = {
         "outside_queue", "queue_rest", "queue_touch", "queue_rim"
@@ -768,6 +788,19 @@ static void log_now_playing_frame_timings(struct app_runtime *runtime, uint64_t 
                             "now_playing phase=%s frames=%u max_gap_ms=%u slow_ticks=%u avg_render_ms=%u max_tick_ms=%u",
                             phase_names[phase], timing->frames, timing->max_gap_ms, timing->slow_frames,
                             timing->total_render_ms / timing->frames, timing->max_tick_ms);
+        }
+        if (timing->queue_layer_frames > 0u) {
+            uint64_t divisor = timing->queue_layer_frames * NANOSECONDS_PER_MICROSECOND;
+            logger_log_line(&runtime->logger, runtime_uptime_ms(runtime, now_nanoseconds), "PERF",
+                            "queue_layers phase=%s frames=%u avg_vinyl_us=%llu avg_sheet_us=%llu "
+                            "peak_at_ms=%llu peak_frame_us=%llu peak_vinyl_us=%llu peak_sheet_us=%llu",
+                            phase_names[phase], timing->queue_layer_frames,
+                            (unsigned long long)(timing->total_vinyl_nanoseconds / divisor),
+                            (unsigned long long)(timing->total_queue_sheet_nanoseconds / divisor),
+                            (unsigned long long)timing->longest_render_uptime_ms,
+                            (unsigned long long)(timing->longest_render_nanoseconds / NANOSECONDS_PER_MICROSECOND),
+                            (unsigned long long)(timing->longest_render_vinyl_nanoseconds / NANOSECONDS_PER_MICROSECOND),
+                            (unsigned long long)(timing->longest_render_sheet_nanoseconds / NANOSECONDS_PER_MICROSECOND));
         }
     }
 }

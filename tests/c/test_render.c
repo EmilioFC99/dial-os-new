@@ -2019,6 +2019,8 @@ static void test_now_playing_cover_miss_avoids_disk(void) {
     struct library_cover_cache covers = {.disk_timing = &timing};
     render_draw_now_playing_frame(&surface, &controller, &covers, APPEARANCE_MODE_DARK);
     TEST_ASSERT_EQ_U32(0u, timing.disk_attempts);
+    TEST_ASSERT_EQ_U64(NANOSECONDS_PER_MICROSECOND, timing.vinyl_nanoseconds);
+    TEST_ASSERT_EQ_U64(NANOSECONDS_PER_MICROSECOND, timing.queue_sheet_nanoseconds);
     uint32_t cover_size = 99u;
     TEST_ASSERT_TRUE(now_playing_media_get_active_cover(NULL, 0u, &covers, &cover_size) == NULL);
     TEST_ASSERT_EQ_U32(0u, cover_size);
@@ -2029,6 +2031,17 @@ static void test_now_playing_cover_miss_avoids_disk(void) {
     TEST_ASSERT_TRUE(now_playing_media_get_active_cover(NULL, engine.active_track.album_uid,
                                                         &covers, &cover_size) == slots[0].pixels);
     TEST_ASSERT_EQ_U32(LIBRARY_COVER_SIZE_PX, cover_size);
+
+    struct now_playing_media media = {.mutex = PTHREAD_MUTEX_INITIALIZER,
+                                      .active_cover_ready = true, .active_cover_album_uid = 41u,
+                                      .active_cover_pixels = slots[1].pixels};
+    TEST_ASSERT_TRUE(now_playing_media_get_active_cover(&media, 42u, &covers, &cover_size) ==
+                     slots[0].pixels);
+    media.active_cover_album_uid = 42u;
+    TEST_ASSERT_TRUE(now_playing_media_get_active_cover(&media, 42u, &covers, &cover_size) ==
+                     media.active_cover_pixels);
+    TEST_ASSERT_EQ_U32(NOW_PLAYING_COVER_SIZE_PX, cover_size);
+    pthread_mutex_destroy(&media.mutex);
 }
 
 void run_render_tests(void) {

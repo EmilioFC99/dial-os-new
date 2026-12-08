@@ -58,6 +58,8 @@ struct library_cover_disk_timing {
     void *context;
     uint64_t elapsed_nanoseconds;
     uint64_t request_nanoseconds;
+    uint64_t vinyl_nanoseconds;
+    uint64_t queue_sheet_nanoseconds;
     uint64_t crate_nanoseconds;
     uint64_t overlay_nanoseconds;
     uint32_t prefetch_hits;

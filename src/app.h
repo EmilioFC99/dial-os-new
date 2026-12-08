@@ -59,6 +59,13 @@ enum now_playing_frame_phase {
 };
 
 struct now_playing_frame_timing {
+    uint32_t queue_layer_frames;
+    uint64_t total_vinyl_nanoseconds;
+    uint64_t total_queue_sheet_nanoseconds;
+    uint64_t longest_render_nanoseconds;
+    uint64_t longest_render_uptime_ms;
+    uint64_t longest_render_vinyl_nanoseconds;
+    uint64_t longest_render_sheet_nanoseconds;
     uint32_t max_gap_ms;
     uint32_t frames;
     uint32_t slow_frames;

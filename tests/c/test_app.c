@@ -1968,6 +1968,7 @@ static void test_queue_gesture_frame_logging(void) {
     TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing down") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing up") != NULL);
     TEST_ASSERT_TRUE(strstr(fake.log_output, "phase=queue_rim frames=2 max_gap_ms=40 ") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "PERF queue_layers phase=queue_rim frames=2 ") != NULL);
     const char *engage = strstr(fake.log_output, "TOUCH now_playing engage");
     TEST_ASSERT_TRUE(engage != NULL);
     TEST_ASSERT_TRUE(strstr(engage + 1, "TOUCH now_playing engage") == NULL);
