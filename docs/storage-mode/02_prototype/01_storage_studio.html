@@ -10,7 +10,7 @@ h1{font-size:clamp(44px,7vw,80px);letter-spacing:-.065em;line-height:1;margin:40
 .studio{display:grid;grid-template-columns:minmax(340px,1.12fr) minmax(300px,1fr);border:1px solid var(--line)}
 .stage{background-color:#21262a;background-image:radial-gradient(#485051 1px,transparent 1px);background-size:15px 15px;display:grid;align-content:center;justify-items:center;padding:26px 8px;position:relative;gap:14px}
 .stage small,.caption,label,.owner{font:12px/1.45 ui-monospace,monospace;letter-spacing:.04em}.stage small{background:#21262a;color:#cad2ce;padding:3px 9px}
-canvas{border-radius:50%;width:min(360px,94%);height:auto;background:#060709;outline:6px solid #111416;touch-action:pan-y}
+canvas{border-radius:50%;width:min(360px,94%);height:auto;background:#060709;outline:6px solid #111416;touch-action:none}
 canvas:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #85c9ff;outline-offset:3px}
 .panel{padding:24px;min-width:0}.panel h2{margin:9px 0 3px;font-size:27px;line-height:1.15}.panel p{margin:4px 0 12px;color:#c8d0d1;min-height:46px}.owner{color:var(--accent);display:block;padding-bottom:12px}
 .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}button,select{font:inherit;background:#21262a;border:1px solid #555e66;color:inherit;padding:8px 12px;border-radius:4px}
@@ -21,11 +21,11 @@ section.notes{margin:36px 0}h2{letter-spacing:-.035em}dl{margin:0}dl>div{display
 @media(max-width:750px){main,header{padding:0 16px}.studio{grid-template-columns:1fr}.stage{min-height:340px}.panel{padding:16px}.panel p{min-height:0}dl>div{grid-template-columns:1fr;gap:4px}h1{margin-top:24px}}
 </style></head><body>
 <header><div class="brand">DIAL <span>[OS]</span></div><nav><a href="#studio">Studio</a><a href="#overview">Overview</a></nav></header>
-<main><h1>Storage Mode</h1><p class="intro">Share the Disc’s microSD card with a computer, then return to your library. Explore the proposed handoff on the 360 × 360 display.</p>
-<div id="studio" class="studio"><div class="stage"><canvas id="disc" width="360" height="360" tabindex="0" aria-describedby="instructions" aria-label="Disc preview"></canvas><small id="instructions">Wheel or ← → to inspect stages</small></div>
+<main><h1>Storage Mode</h1><p class="intro">Share the Disc’s microSD card with a computer, then return to your library. Watch the card move between the Disc and USB. Tap it to check who has access.</p>
+<div id="studio" class="studio"><div class="stage"><canvas id="disc" width="360" height="360" tabindex="0" aria-describedby="instructions" aria-label="Disc preview"></canvas><span class="sr" id="inspection" aria-live="polite"></span><small id="instructions">Tap the card for details · Drag to tilt</small></div>
 <div class="panel"><label for="scenario">Simulated session</label><select id="scenario"></select>
 <div aria-live="polite"><h2 id="title"></h2><p id="description"></p><span id="owner" class="owner"></span></div>
-<div class="controls"><button id="advance" class="primary"></button><button id="reset">Restart preview</button></div>
+<div class="controls"><button id="advance" class="primary"></button><button id="reset">Replay from Home</button></div>
 <div class="settings"><label>Appearance<select id="appearance"><option>Dark Mode</option><option>Light Mode</option></select></label><label>Foreground<select id="foreground"><option>Visible</option><option>Ghost</option><option>Hidden</option></select></label></div>
 <div class="scrub"><label for="seam">Entry transition <span><input type="checkbox" id="loop" aria-label="Loop entry transition">Loop</span></label><input type="range" id="seam" min="0" max="100" value="100" aria-label="Scrub entry transition"></div>
 </div></div><div id="trail" class="trail" aria-label="Preview stages"></div>
@@ -110,7 +110,9 @@ function selectStage(index) {
   ? "Verify the USB device has detached, then check whether DialOS can remount the card. Skip updates on this interrupted session."
   : description;
  element("owner").textContent = "Card ownership · " + owner;
- disc.setAttribute("aria-label",title + ". " + element("description").textContent);
+ detailsOpen=false; touch=null; lastContact=null; tilt=0; pressure=0;
+ element("instructions").textContent = canInspect() ? "Tap card for details · Drag to tilt" : "Wheel or ← → to inspect stages";
+ describeDisc();
  element("advance").textContent = key === "shared" && sequence[position+1] === "lost" ? "Pull cable" : action;
  element("advance").disabled = position === sequence.length-1;
  const trail = element("trail"); trail.replaceChildren();
@@ -126,6 +128,11 @@ element("reset").onclick = () => selectStage(0);
 element("seam").oninput = () => {scrubbed = true; element("loop").checked = false};
 element("loop").onchange = () => {scrubbed = false; began = performance.now()};
 disc.onkeydown = event => {
+ if (canInspect() && ["Enter"," ","Escape"].includes(event.key)) {
+  event.preventDefault();
+  if (!event.repeat && (event.key!=="Escape" || detailsOpen)) toggleDetails();
+  return;
+ }
  if (["ArrowRight","ArrowLeft"].includes(event.key)) {
   event.preventDefault();selectStage(position + (event.key === "ArrowRight" ? 1 : -1));
  }
@@ -143,7 +150,7 @@ disc.onclick = event => {
  const key=sequence[position];
  if ((key==="home" && Math.abs(horizontal-180)<60 && Math.abs(vertical-148)<60) ||
      (key==="modes" && Math.abs(horizontal-180)<100 && Math.abs(vertical-170)<22) ||
-     (["refused","mountFailed"].includes(key) && Math.abs(horizontal-180)<75 && Math.abs(vertical-258)<23)) selectStage(position+1);
+     (["refused","mountFailed"].includes(key) && Math.abs(horizontal-180)<68 && Math.abs(vertical-298)<22)) selectStage(position+1);
 };
 function nativeFrame(number,appearance) {
  if(!frames.complete || !frames.naturalWidth) return;
@@ -158,26 +165,205 @@ function line(points,color,width=1) {
 function print(text,vertical,font,color){
  context.font=font;context.textAlign="center";context.fillStyle=color;context.fillText(text,180,vertical);
 }
-function drawStorage(key,seconds,colors) {
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const cardPosition = {prepare:-1,wait:0,shared:1,reclaim:0,refresh:-1,lost:0,refused:-1,mountFailed:0,skipped:-1,restart:-1};
+const accessDetails = {
+ prepare:["Saving playback","Closing local files"], wait:["Card unmounted","Waiting for USB host"],
+ shared:["Computer owns card","Playback and index paused"], reclaim:["Checking USB release","Waiting for local mount"],
+ refresh:["Disc owns card","Rebuilding library views"], lost:["Ownership unconfirmed","Checking USB detach"],
+ refused:["Disc owns card","USB sharing withheld"], mountFailed:["Card offline","Local mount failed"],
+ skipped:["Disc owns card","Current build retained"], restart:["Disc owns card","New build accepted"]
+};
+let detailsOpen = false;
+let touch = null;
+let lastContact = null;
+let tilt = 0;
+let pressure = 0;
+let lastPaint = 0;
+function canInspect() {
+ return Object.hasOwn(cardPosition,sequence[position]);
+}
+function describeDisc() {
+ const key = sequence[position];
+ const hint = canInspect() ? " Tap the card or press Enter for card details." : "";
+ disc.setAttribute("aria-label",stageDefinitions[key][0]+". "+element("description").textContent+hint);
+ element("inspection").textContent = detailsOpen ? accessDetails[key].join(". ") : "";
+}
+function toggleDetails() {
+ if (!canInspect()) return;
+ detailsOpen = !detailsOpen;
+ describeDisc();
+}
+function discPoint(event) {
+ const bounds = disc.getBoundingClientRect();
+ return {horizontal:(event.clientX-bounds.left)*360/bounds.width,vertical:(event.clientY-bounds.top)*360/bounds.height};
+}
+function onCard(point) {
+ return point.horizontal>=58 && point.horizontal<=302 && point.vertical>=68 && point.vertical<=197;
+}
+disc.onpointerdown = event => {
+ if (!event.isPrimary || event.button!==0 || !canInspect()) return;
+ const point=discPoint(event);
+ if (!onCard(point)) return;
+ lastContact={...point,time:performance.now()};
+ touch={id:event.pointerId,start:point,point,travel:0};
+ disc.setPointerCapture(event.pointerId);
+};
+disc.onpointermove = event => {
+ if (touch?.id!==event.pointerId) return;
+ touch.point=discPoint(event);
+ touch.travel=Math.max(touch.travel,Math.hypot(touch.point.horizontal-touch.start.horizontal,touch.point.vertical-touch.start.vertical));
+};
+disc.onpointerup = event => {
+ if (touch?.id!==event.pointerId) return;
+ const point=discPoint(event);
+ if (touch.travel<=10 && onCard(point) && Math.hypot(point.horizontal-touch.start.horizontal,point.vertical-touch.start.vertical)<=10) toggleDetails();
+ touch=null;
+};
+disc.onlostpointercapture = disc.onpointercancel = () => {touch=null};
+function fillShape(vertices,fill,stroke) {
+ context.beginPath();
+ vertices.forEach(([horizontal,vertical],index)=>index ? context.lineTo(horizontal,vertical) : context.moveTo(horizontal,vertical));
+ context.closePath(); context.fillStyle=fill; context.fill();
+ if (stroke) {context.strokeStyle=stroke;context.lineWidth=1;context.stroke()}
+}
+function strokeArc(horizontal,vertical,radius,from,to,color,width=1) {
+ context.beginPath();context.arc(horizontal,vertical,radius,from,to);
+ context.strokeStyle=color;context.lineWidth=width;context.stroke();
+}
+function drawContactField(seat,seconds,colors) {
+ const drift=reducedMotion.matches?0:Math.sin(seconds*.65)*1.6;
+ const pointer=touch?.point;
+ context.save();
+ context.strokeStyle=colors.secondary;context.lineWidth=1;
+ for(let row=-3;row<=3;row++){
+  for(let column=-3;column<=3;column++){
+   const horizontal=180+(column-row)*33+seat*6;
+   const vertical=139+(column+row)*17+drift;
+   if(Math.abs(horizontal-180)<92 && vertical>75 && vertical<176) continue;
+   const distance=pointer?Math.hypot(pointer.horizontal-horizontal,pointer.vertical-vertical):100;
+   const depression=pressure*Math.max(0,1-distance/82);
+   context.globalAlpha=.14+depression*.25;
+   line([[horizontal-7,vertical],[horizontal,vertical-3],[horizontal+7,vertical],[horizontal,vertical+3+depression*3],[horizontal-7,vertical]],colors.secondary);
+  }
+ }
+ if(lastContact && !reducedMotion.matches){
+  const age=(seconds*1000-lastContact.time)/280;
+  if(age>=0 && age<1){
+   context.globalAlpha=(1-age)*.7;
+   strokeArc(lastContact.horizontal,lastContact.vertical,5+age*37,0,Math.PI*2,colors.secondary);
+  }
+ }
+ context.restore();
+}
+function drawDock(position,colors,highlight,detent) {
+ // Two stationary seats give the moving card a legible reference in both appearances.
+ const deck=[[61,145],[83,123],[286,123],[301,138],[278,164],[77,164]];
+ fillShape(deck,colors.surface,colors.line);
+ fillShape([[77,164],[278,164],[301,138],[301,147],[278,173],[77,173]],colors.surface,colors.line);
+ for(let rail=0;rail<3;rail++){
+  const vertical=134+rail*8;
+  line([[79,vertical+5],[89,vertical-2],[279,vertical-2]],colors.line);
+ }
+ for(let tooth=0;tooth<17;tooth++)line([[94+tooth*11,167],[96+tooth*11,167]],colors.secondary);
+ for(const side of [-1,1]){
+  const center=180+side*88;
+  const seated=side*position>.92;
+  const jaw=center-side*(seated?5:0);
+  fillShape([[jaw-9,125],[jaw+7,125],[jaw+12,121],[jaw-4,121]],seated?highlight:colors.line);
+  line([[jaw,174],[jaw,181],[jaw+side*9,181]],seated?highlight:colors.line);
+  context.textAlign="center";context.font="bold 10px monospace";
+  context.fillStyle=seated?colors.ink:colors.secondary;context.fillText(side===1?"USB":"DISC",center,195);
+ }
+ if(detent>0 && detent<1){
+  context.save();context.globalAlpha*=1-detent;
+  strokeArc(180+position*60,145,25+detent*43,Math.PI*.04,Math.PI*.96,highlight);
+  context.restore();
+ }
+}
+function drawCard(horizontal,vertical,yaw,pitch,roll,colors,highlight,key,seconds) {
+ const focalLength=640;
+ const project=(across,down,depth)=>{
+  const turned=across*Math.cos(yaw)+depth*Math.sin(yaw);
+  const distance=depth*Math.cos(yaw)-across*Math.sin(yaw);
+  const height=down*Math.cos(pitch)-distance*Math.sin(pitch);
+  const depthFromCenter=down*Math.sin(pitch)+distance*Math.cos(pitch);
+  const scale=focalLength/(focalLength-depthFromCenter);
+  return [horizontal+scale*(turned*Math.cos(roll)-height*Math.sin(roll)),
+   vertical+scale*(turned*Math.sin(roll)+height*Math.cos(roll)),depthFromCenter];
+ };
+ const shape=[[-39,-30],[-27,-42],[36,-42],[39,-39],[39,40],[35,44],[-36,44],[-39,41],[-39,7],[-34,2],[-34,-12],[-39,-9]];
+ const front=shape.map(([across,down])=>project(across,down,5));
+ const back=shape.map(([across,down])=>project(across,down,-6));
+ const walls=shape.map((point,index)=>{
+  const next=(index+1)%shape.length;
+  return [back[index],back[next],front[next],front[index]];
+ });
+ const depth=wall=>wall.reduce((sum,vertex)=>sum+vertex[2],0)/wall.length;
+ walls.sort((first,second)=>depth(first)-depth(second));
+ for(const wall of walls)fillShape(wall,colors.line,colors.canvas);
+ fillShape(front,colors.ink,colors.line);
+ const motif=(points,fill)=>fillShape(points.map(([across,down])=>project(across,down,5.2)),fill);
+ // The socket contacts and recessed label remain attached to the face under touch tilt.
+ motif([[-28,-36],[32,-36],[32,-15],[27,-11],[-28,-11]],colors.canvas);
+ for(let contact=0;contact<8;contact++){
+  const across=-25+contact*7;
+  motif([[across,-33],[across+4,-33],[across+4,-18],[across,-16]],colors.secondary);
+ }
+ motif([[-29,1],[29,1],[29,32],[23,37],[-29,37]],colors.surface);
+ const origin=project(-23,13,5.4), across=project(-22,13,5.4), down=project(-23,14,5.4);
+ context.save();context.transform(across[0]-origin[0],across[1]-origin[1],down[0]-origin[0],down[1]-origin[1],origin[0],origin[1]);
+ context.textAlign="left";context.fillStyle=colors.ink;context.font="bold 12px system-ui";context.fillText("microSD",0,5);
+ context.fillStyle=highlight;context.fillRect(0,12,18,3);context.fillRect(21,12,5,3);
+ context.restore();
+ if(key==="refresh"){
+  const scan=-33+(seconds%1.6)/1.6*66;
+  line([project(-28,scan,6),project(29,scan,6)],highlight,2);
+ }
+}
+function drawStorage(key,seconds,colors,progress=1,originKey=key) {
  const alert=["lost","refused","mountFailed","skipped"].includes(key);
- const highlight=alert ? colors.alert : colors.accent;
- print("USB STORAGE",53,"bold 11px monospace",colors.secondary);
- line([[106,75],[254,75]],colors.line);
- for(const edge of [106,254])line([[edge,72],[edge,78]],colors.secondary);
- // Removable-card silhouette with exposed contacts.
- const outline=[[161,143],[161,111],[174,98],[197,98],[199,100],[199,143],[161,143]];
- context.fillStyle=colors.surface;context.beginPath();
- for(const [index,point] of outline.entries())index ? context.lineTo(...point) : context.moveTo(...point);
- context.fill();line(outline,highlight,2);
- for(let contact=0;contact<4;contact++)line([[178+4*contact,101],[178+4*contact,111]],highlight,2);
- print(copy[key][0],189,"600 25px system-ui",colors.ink);
- print(copy[key][1],217,"12px monospace",colors.secondary);
- if (key==="refused" || key==="mountFailed"){
-  context.strokeStyle=highlight;context.strokeRect(109,236,142,44);print("RETRY",262,"bold 12px monospace",colors.ink);
- } else if (["prepare","reclaim","refresh","restart"].includes(key)) {
-  for(let tick=0;tick<5;tick++){
-   context.fillStyle=(Math.floor(seconds*5)%5===tick) ? highlight : colors.line;
-   context.fillRect(158+tick*10,253,5,5);
+ const highlight=alert?colors.alert:colors.accent;
+ const ease=progress*progress*(3-2*progress);
+ const startSeat=cardPosition[originKey]??-1;
+ const seat=startSeat+(cardPosition[key]-startSeat)*ease;
+ const lift=key==="wait"||key==="lost"?6:0;
+ const motion=reducedMotion.matches?0:1;
+ const bob=motion*Math.sin(seconds*1.8)*(key==="wait"?2.5:.85);
+ const entryLift=motion*Math.sin(ease*Math.PI)*10;
+ const center=180+seat*52;
+ const vertical=119-lift+bob-entryLift+pressure*3;
+ context.save();context.globalAlpha*=.48;
+ for(let tick=0;tick<=20;tick++){
+  const angle=Math.PI*(1.16+tick*.034);
+  const radius=tick%5===0?154:157;
+  line([[180+radius*Math.cos(angle),180+radius*Math.sin(angle)],[180+160*Math.cos(angle),180+160*Math.sin(angle)]],colors.line);
+ }
+ context.restore();
+ print("STORAGE MODE",55,"bold 11px monospace",colors.secondary);
+ drawDock(seat,colors,highlight,progress>.64 ? (progress-.64)/.36 : 0);
+ drawCard(center,vertical,-.37+tilt*.44+motion*.045*Math.sin(seconds),-.22+pressure*.09,-.105+tilt*.075,colors,highlight,key,seconds);
+ if(detailsOpen && key===sequence[position]){
+  print(accessDetails[key][0],227,"600 22px system-ui",colors.ink);
+  print(accessDetails[key][1],248,"11px monospace",colors.secondary);
+  print(key==="shared"?"Eject on your computer":"Tap card to close",270,"11px monospace",colors.secondary);
+ }else{
+  print(copy[key][0],230,"650 26px system-ui",colors.ink);
+  print(copy[key][1],252,"12px monospace",colors.secondary);
+ }
+ if(key==="refused"||key==="mountFailed"){
+  context.strokeStyle=highlight;context.strokeRect(112,276,136,44);
+  print("RETRY",303,"bold 12px monospace",colors.ink);
+ }else{
+  // A breathing lock indicates a held connection. Only device work receives cycling marks.
+  const working=["prepare","refresh","restart","reclaim"].includes(key);
+  const phase=motion?seconds:0;
+  for(let mark=0;mark<5;mark++){
+   context.save();const pulse=(1+Math.cos(phase*5-mark*1.25))/2;
+   const held=mark===2 ? .78+.22*Math.sin(phase*2) : .28;
+   context.globalAlpha*=working ? .28+.72*pulse*pulse : held;
+   context.fillStyle=mark===2||working?highlight:colors.line;
+   context.fillRect(158+mark*10,289,mark===2?7:4,3);context.restore();
   }
  }
 }
@@ -196,15 +382,31 @@ function render(now) {
  const appearance=element("appearance").selectedIndex;
  const foreground=[1,.24,0][element("foreground").selectedIndex];
  const colors=palette[appearance], key=sequence[position];
- const duration=key==="modes" ? 620 : 260;
+ const frameSeconds=Math.min(.05,(now-lastPaint)/1000);
+ lastPaint=now;
+ const targetTilt=touch ? Math.max(-1,Math.min(1,(touch.point.horizontal-touch.start.horizontal)/55)) : 0;
+ const response=1-Math.exp(-18*frameSeconds);
+ tilt+=(targetTilt-tilt)*response;pressure+=((touch?1:0)-pressure)*response;
+ const previous=sequence[position-1];
+ const storageSeam=canInspect() && Object.hasOwn(cardPosition,previous);
+ const duration=key==="modes" ? 620 : storageSeam ? 300 : 260;
  const elapsed=now-began;
  const progress=element("loop").checked ? Math.min(1,(elapsed%(duration+650))/duration) :
   scrubbed ? Number(element("seam").value)/100 : Math.min(1,elapsed/duration);
  if(!scrubbed)element("seam").value=Math.round(progress*100);
  context.fillStyle=colors.canvas;context.fillRect(0,0,360,360);nativeFrame(19,appearance);
+ if(canInspect()){
+  const backgroundProgress=reducedMotion.matches?1:progress*progress*(3-2*progress);
+  const departed=cardPosition[previous]??cardPosition[key];
+  drawContactField(departed+(cardPosition[key]-departed)*backgroundProgress,now/1000,colors);
+ }
  if(key==="modes"){
   context.globalAlpha=foreground;nativeFrame(Math.round(progress*15),appearance);context.globalAlpha=1;
- } else if (position>0 && progress<1){
+ } else if(storageSeam){
+  context.save();context.globalAlpha=foreground;
+  drawStorage(key,now/1000,colors,reducedMotion.matches?1:progress,previous);
+  context.restore();
+ } else if (position>0 && progress<1 && !reducedMotion.matches){
   drawStage(progress<.5 ? sequence[position-1] : key,now/1000,foreground,appearance,colors);
   context.fillStyle=colors.accent;
   const height=360*(1-Math.abs(2*progress-1));
@@ -212,5 +414,5 @@ function render(now) {
  } else drawStage(key,now/1000,foreground,appearance,colors);
  requestAnimationFrame(render);
 }
-selectStage(0); requestAnimationFrame(render);
+selectStage(sequence.indexOf("shared")); began-=300; requestAnimationFrame(render);
 </script></body></html>
