@@ -688,7 +688,7 @@ static void draw_details_lyrics_badge_and_banner(
 
 static void draw_details_sheet(const struct framebuffer_surface *surface,
                                const struct now_playing_controller *controller,
-                               struct library_cover_cache *cover_cache,
+                               const uint16_t *active_cover, uint32_t cover_size,
                                const struct appearance_palette *palette) {
     float progress = controller->details_sheet_progress;
     if (progress <= ALPHA_VISIBILITY_THRESHOLD || controller->engine == NULL) {
@@ -706,15 +706,11 @@ static void draw_details_sheet(const struct framebuffer_surface *surface,
     render_draw_chamfer_plate_stroked_aa(surface, 56.0f, 70.0f + sheet_offset_y, 248.0f, 68.0f,
                                          8.0f, 1.2f, palette->hairline_strong, ease);
 
-    const uint16_t *thumb =
-        (cover_cache != NULL && track->album_uid != 0ull)
-            ? library_cover_cache_lookup_or_load_disk(cover_cache, track->album_uid)
-            : NULL;
-    if (thumb != NULL) {
+    if (active_cover != NULL) {
         struct clip_rect thumb_clip = {66, (int32_t)(81.0f + sheet_offset_y), 112,
                                        (int32_t)(127.0f + sheet_offset_y)};
-        render_blit_rgb565_scaled_clipped(surface, thumb, LIBRARY_COVER_SIZE_PX,
-                                          LIBRARY_COVER_SIZE_PX, 66.0f, 81.0f + sheet_offset_y,
+        render_blit_rgb565_scaled_clipped(surface, active_cover, cover_size,
+                                          cover_size, 66.0f, 81.0f + sheet_offset_y,
                                           46.0f, 46.0f, &thumb_clip, ease);
     } else {
         render_draw_filled_rect_alpha(surface, 66.0f, 81.0f + sheet_offset_y, 46.0f, 46.0f,
@@ -959,10 +955,12 @@ void render_draw_now_playing_frame(const struct framebuffer_surface *surface,
     if (controller->engine == NULL || !controller->engine->has_active_track) {
         draw_idle_screen(surface, controller, palette, is_dark);
     } else {
-        const struct library_db_track_details *trk = &controller->engine->active_track;
+        struct library_cover_disk_timing *timing = cover_cache != NULL ? cover_cache->disk_timing : NULL;
+        uint64_t vinyl_start = timing != NULL ? timing->monotonic_ns(timing->context) : 0u;
+        const struct library_db_track_details *active_track = &controller->engine->active_track;
         uint32_t active_size = 0u;
         const uint16_t *active_cover = now_playing_media_get_active_cover(
-            controller->media, trk->album_uid, cover_cache, &active_size);
+            controller->media, active_track->album_uid, cover_cache, &active_size);
         float base_angle = controller->vinyl_rotation_radians + controller->vinyl_nudge_radians;
 
         float backdrop_dim = 0.0f;
@@ -975,9 +973,9 @@ void render_draw_now_playing_frame(const struct framebuffer_surface *surface,
             }
         }
         if (controller->quick_actions_progress > ALPHA_VISIBILITY_THRESHOLD) {
-            float qa_dim = controller->quick_actions_progress * 0.72f;
-            if (qa_dim > backdrop_dim) {
-                backdrop_dim = qa_dim;
+            float actions_dim = controller->quick_actions_progress * 0.72f;
+            if (actions_dim > backdrop_dim) {
+                backdrop_dim = actions_dim;
                 backdrop_tint = 0xFF060709u;
             }
         }
@@ -1009,50 +1007,50 @@ void render_draw_now_playing_frame(const struct framebuffer_surface *surface,
         bool animating_exit = controller->exit_transition_active;
         if ((animating_open || animating_exit) &&
             controller->open_origin == NP_OPEN_FROM_ALBUM_CRATE) {
-            float p = animating_exit ? (1.0f - controller->exit_transition_progress)
+            float transition_progress = animating_exit ? (1.0f - controller->exit_transition_progress)
                                      : controller->open_transition_progress;
-            float slip = render_ease_out_cubic(render_normalize_range(p, 0.0f, 0.45f));
-            float expand = render_ease_in_out_cubic(render_normalize_range(p, 0.25f, 1.0f));
-            float vx = render_lerp_f32(218.0f, 246.0f, slip);
-            vx = render_lerp_f32(vx, 180.0f, expand);
-            float vy = render_lerp_f32(152.0f, 180.0f, expand);
-            float vr = render_lerp_f32(52.8f, 180.0f, expand);
-            draw_vinyl_or_fallback_shaded(surface, active_cover, active_size, vx, vy, vr,
+            float slip = render_ease_out_cubic(render_normalize_range(transition_progress, 0.0f, 0.45f));
+            float expand = render_ease_in_out_cubic(render_normalize_range(transition_progress, 0.25f, 1.0f));
+            float vinyl_center_x = render_lerp_f32(218.0f, 246.0f, slip);
+            vinyl_center_x = render_lerp_f32(vinyl_center_x, 180.0f, expand);
+            float vinyl_center_y = render_lerp_f32(152.0f, 180.0f, expand);
+            float vinyl_radius = render_lerp_f32(52.8f, 180.0f, expand);
+            draw_vinyl_or_fallback_shaded(surface, active_cover, active_size, vinyl_center_x, vinyl_center_y, vinyl_radius,
                                           base_angle, 1.0f, cover_shade_256, backdrop_tint, palette,
                                           is_dark);
 
-            float sleeve_alpha = 1.0f - render_normalize_range(p, 0.38f, 0.72f);
+            float sleeve_alpha = 1.0f - render_normalize_range(transition_progress, 0.38f, 0.72f);
             if (sleeve_alpha > ALPHA_VISIBILITY_THRESHOLD) {
-                float sx = render_lerp_f32(112.0f, -170.0f, render_ease_out_cubic(p));
-                struct clip_rect s_clip = {0, 92, 360, 212};
+                float sleeve_left = render_lerp_f32(112.0f, -170.0f, render_ease_out_cubic(transition_progress));
+                struct clip_rect sleeve_clip = {0, 92, 360, 212};
                 if (active_cover != NULL) {
                     render_blit_rgb565_scaled_clipped(surface, active_cover, active_size,
-                                                      active_size, sx, 92.0f, 120.0f, 120.0f,
-                                                      &s_clip, sleeve_alpha);
+                                                      active_size, sleeve_left, 92.0f, 120.0f, 120.0f,
+                                                      &sleeve_clip, sleeve_alpha);
                 } else {
-                    render_draw_filled_rect_alpha(surface, sx, 92.0f, 120.0f, 120.0f,
+                    render_draw_filled_rect_alpha(surface, sleeve_left, 92.0f, 120.0f, 120.0f,
                                                   palette->surface, sleeve_alpha);
                 }
             }
         } else if ((animating_open || animating_exit) &&
                    controller->open_origin == NP_OPEN_FROM_LIBRARY) {
-            float p = animating_exit ? (1.0f - controller->exit_transition_progress)
+            float transition_progress = animating_exit ? (1.0f - controller->exit_transition_progress)
                                      : controller->open_transition_progress;
-            float expand = render_ease_in_out_cubic(p);
-            float vr = render_lerp_f32(54.0f, 180.0f, expand);
-            draw_vinyl_or_fallback_shaded(surface, active_cover, active_size, 180.0f, 180.0f, vr,
+            float expand = render_ease_in_out_cubic(transition_progress);
+            float vinyl_radius = render_lerp_f32(54.0f, 180.0f, expand);
+            draw_vinyl_or_fallback_shaded(surface, active_cover, active_size, 180.0f, 180.0f, vinyl_radius,
                                           base_angle, 1.0f, cover_shade_256, backdrop_tint, palette,
                                           is_dark);
         } else if (controller->skip_slide_active) {
             float slide = render_ease_out_expo(controller->skip_slide_progress);
-            float dir = (float)controller->skip_slide_direction;
-            float out_x = 180.0f - dir * 370.0f * slide;
-            float in_x = 180.0f + dir * 370.0f * (1.0f - slide);
+            float direction = (float)controller->skip_slide_direction;
+            float out_x = 180.0f - direction * 370.0f * slide;
+            float in_x = 180.0f + direction * 370.0f * (1.0f - slide);
             uint32_t out_size = 0u;
             const uint16_t *out_cover = now_playing_media_get_peek_cover(
                 controller->media, controller->skip_outgoing_album_uid, cover_cache, &out_size);
             draw_vinyl_or_fallback_shaded(surface, out_cover, out_size, out_x, 180.0f, 180.0f,
-                                          controller->skip_outgoing_angle - dir * slide * 0.4f,
+                                          controller->skip_outgoing_angle - direction * slide * 0.4f,
                                           1.0f - slide * 0.35f, cover_shade_256, backdrop_tint,
                                           palette, is_dark);
             draw_vinyl_or_fallback_shaded(surface, active_cover, active_size, in_x, 180.0f,
@@ -1063,18 +1061,18 @@ void render_draw_now_playing_frame(const struct framebuffer_surface *surface,
                                 controller->skip_peek_cache.action == PLAYBACK_SKIP_TRACK &&
                                 !controller->skip_peek_cache.same_album);
             if (cross_album) {
-                float dx = controller->skip_drag_offset_x;
-                draw_vinyl_or_fallback_shaded(surface, active_cover, active_size, 180.0f + dx,
-                                              180.0f, 180.0f, base_angle + dx * 0.004f, 1.0f,
+                float drag_offset = controller->skip_drag_offset_x;
+                draw_vinyl_or_fallback_shaded(surface, active_cover, active_size, 180.0f + drag_offset,
+                                              180.0f, 180.0f, base_angle + drag_offset * 0.004f, 1.0f,
                                               cover_shade_256, backdrop_tint, palette, is_dark);
-                if (fabsf(dx) > 12.0f) {
-                    float dir = dx < 0.0f ? 1.0f : -1.0f;
-                    uint32_t pk_size = 0u;
-                    const uint16_t *pk_cover = now_playing_media_get_peek_cover(
+                if (fabsf(drag_offset) > 12.0f) {
+                    float direction = drag_offset < 0.0f ? 1.0f : -1.0f;
+                    uint32_t peek_size = 0u;
+                    const uint16_t *peek_cover = now_playing_media_get_peek_cover(
                         controller->media, controller->skip_peek_cache.target_track.album_uid,
-                        cover_cache, &pk_size);
-                    draw_vinyl_or_fallback_shaded(surface, pk_cover, pk_size,
-                                                  180.0f + dx + dir * 370.0f, 180.0f, 180.0f,
+                        cover_cache, &peek_size);
+                    draw_vinyl_or_fallback_shaded(surface, peek_cover, peek_size,
+                                                  180.0f + drag_offset + direction * 370.0f, 180.0f, 180.0f,
                                                   base_angle * 0.6f, 0.88f, cover_shade_256,
                                                   backdrop_tint, palette, is_dark);
                 }
@@ -1089,69 +1087,76 @@ void render_draw_now_playing_frame(const struct framebuffer_surface *surface,
                                           palette, is_dark);
         }
 
+        if (timing != NULL) {
+            timing->vinyl_nanoseconds = timing->monotonic_ns(timing->context) - vinyl_start;
+        }
         draw_lyrics_overlay(surface, controller, palette);
         draw_seek_and_edge_ring(surface, controller, palette);
         draw_quick_actions(surface, controller, palette, is_dark);
         draw_playlist_picker(surface, controller, is_dark);
-        draw_details_sheet(surface, controller, cover_cache, palette);
+        draw_details_sheet(surface, controller, active_cover, active_size, palette);
+        uint64_t sheet_start = timing != NULL ? timing->monotonic_ns(timing->context) : 0u;
         draw_queue_sheet(surface, controller, palette);
+        if (timing != NULL) {
+            timing->queue_sheet_nanoseconds = timing->monotonic_ns(timing->context) - sheet_start;
+        }
         draw_volume_hud(surface, controller, palette);
     }
 
     /* Transient Feedback: Play/Pause Pulse */
     if (controller->play_pulse_alpha > ALPHA_VISIBILITY_THRESHOLD) {
-        float a = controller->play_pulse_alpha;
-        float r = render_lerp_f32(44.0f, 36.0f, a);
-        render_draw_filled_circle_aa(surface, 180.0f, 180.0f, r, 0xFF0E1117u, 0.90f * a);
-        render_draw_arc_aa(surface, 180.0f, 180.0f, r, 2.0f, 0.0f, FULL_CIRCLE_RADIANS,
-                           palette->signal_highlight, a);
+        float pulse_alpha = controller->play_pulse_alpha;
+        float pulse_radius = render_lerp_f32(44.0f, 36.0f, pulse_alpha);
+        render_draw_filled_circle_aa(surface, 180.0f, 180.0f, pulse_radius, 0xFF0E1117u, 0.90f * pulse_alpha);
+        render_draw_arc_aa(surface, 180.0f, 180.0f, pulse_radius, 2.0f, 0.0f, FULL_CIRCLE_RADIANS,
+                           palette->signal_highlight, pulse_alpha);
         if (controller->play_pulse_is_playing) {
-            struct point_2d tri[3] = {{174.0f, 169.0f}, {190.0f, 180.0f}, {174.0f, 191.0f}};
-            render_draw_filled_convex_polygon_fast(surface, tri, 3u, palette->signal_highlight, a);
+            struct point_2d triangle[3] = {{174.0f, 169.0f}, {190.0f, 180.0f}, {174.0f, 191.0f}};
+            render_draw_filled_convex_polygon_fast(surface, triangle, 3u, palette->signal_highlight, pulse_alpha);
         } else {
             render_draw_filled_rect_alpha(surface, 172.0f, 170.0f, 5.0f, 20.0f,
-                                          palette->signal_highlight, a);
+                                          palette->signal_highlight, pulse_alpha);
             render_draw_filled_rect_alpha(surface, 183.0f, 170.0f, 5.0f, 20.0f,
-                                          palette->signal_highlight, a);
+                                          palette->signal_highlight, pulse_alpha);
         }
     }
 
     /* Same-album track skip banner */
     if (controller->banner_active) {
-        float b_alpha = 1.0f;
+        float banner_alpha = 1.0f;
         if (controller->banner_timer < NP_BANNER_IN_SECONDS) {
-            b_alpha = controller->banner_timer / NP_BANNER_IN_SECONDS;
+            banner_alpha = controller->banner_timer / NP_BANNER_IN_SECONDS;
         } else if (controller->banner_timer > NP_BANNER_IN_SECONDS + NP_BANNER_HOLD_SECONDS) {
-            b_alpha = 1.0f - (controller->banner_timer - NP_BANNER_IN_SECONDS - NP_BANNER_HOLD_SECONDS) /
+            banner_alpha = 1.0f - (controller->banner_timer - NP_BANNER_IN_SECONDS - NP_BANNER_HOLD_SECONDS) /
                                  NP_BANNER_OUT_SECONDS;
         }
-        b_alpha = render_clamp_f32(b_alpha, 0.0f, 1.0f);
-        if (b_alpha > ALPHA_VISIBILITY_THRESHOLD) {
+        banner_alpha = render_clamp_f32(banner_alpha, 0.0f, 1.0f);
+        if (banner_alpha > ALPHA_VISIBILITY_THRESHOLD) {
             render_draw_chamfer_plate_filled_aa(surface, 91.0f, 46.0f, 178.0f, 42.0f, 7.0f,
-                                                0xFF0E1117u, 0.92f * b_alpha);
+                                                0xFF0E1117u, 0.92f * banner_alpha);
             render_draw_filled_rect_alpha(surface, 152.0f, 46.0f, 56.0f, 2.5f,
-                                          palette->signal_highlight, b_alpha);
-            struct clip_rect b_clip = {99, 50, 261, 86};
+                                          palette->signal_highlight, banner_alpha);
+            struct clip_rect banner_clip = {99, 50, 261, 86};
             render_draw_marquee_text_rect_clipped(
                 surface, FONT_STYLE_DISPLAY_13, controller->banner_title, 180.0f, 61.0f, 160.0f,
-                controller->elapsed_seconds, &b_clip, 0xFFF5F6F8u, b_alpha);
+                controller->elapsed_seconds, &banner_clip, 0xFFF5F6F8u, banner_alpha);
             render_draw_marquee_text_rect_clipped(
                 surface, FONT_STYLE_MONO_8, controller->banner_subtitle, 180.0f, 77.0f, 160.0f,
-                controller->elapsed_seconds, &b_clip, 0xFF8D96A6u, b_alpha);
+                controller->elapsed_seconds, &banner_clip, 0xFF8D96A6u, banner_alpha);
         }
     }
 
     /* Toast Pill */
     if (controller->toast_active && controller->toast_alpha > ALPHA_VISIBILITY_THRESHOLD) {
-        float ta = controller->toast_alpha;
+        float toast_alpha = controller->toast_alpha;
         render_draw_chamfer_plate_filled_aa(surface, 96.0f, 24.0f, 168.0f, 24.0f, 6.0f,
-                                            0xFF0E1117u, 0.92f * ta);
+                                            0xFF0E1117u, 0.92f * toast_alpha);
         render_draw_chamfer_plate_stroked_aa(surface, 96.0f, 24.0f, 168.0f, 24.0f, 6.0f, 1.2f,
-                                             palette->signal_highlight, ta);
-        struct clip_rect t_clip = {104, 25, 256, 47};
+                                             palette->signal_highlight, toast_alpha);
+        struct clip_rect toast_clip = {104, 25, 256, 47};
         render_draw_marquee_text_rect_clipped(surface, FONT_STYLE_MONO_9, controller->toast_text,
                                               180.0f, 36.0f, 150.0f, controller->elapsed_seconds,
-                                              &t_clip, 0xFFF5F6F8u, ta);
+                                              &toast_clip, 0xFFF5F6F8u, toast_alpha);
     }
 
     /* Left-edge Back-Swipe Arc */

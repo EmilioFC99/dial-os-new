@@ -80,7 +80,8 @@ enum now_playing_pointer_mode {
     NP_PTR_IDLE_CTA = 13,
     NP_PTR_DETAILS_LYRICS_BADGE = 14,
     NP_PTR_QUEUE_PENDING = 15,
-    NP_PTR_TOP_MENU_PENDING = 16
+    NP_PTR_TOP_MENU_PENDING = 16,
+    NP_PTR_QUEUE_RIM = 17
 };
 
 struct now_playing_controller {
@@ -130,6 +131,7 @@ struct now_playing_controller {
     float queue_scroll;
     int32_t queue_target_index;
     float queue_velocity;
+    bool queue_rim_pending;
     int32_t queue_pressed_row;
     struct library_db_row queue_window[NP_QUEUE_WINDOW_SIZE];
     uint32_t queue_window_start;

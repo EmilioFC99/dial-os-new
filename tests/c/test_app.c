@@ -1941,6 +1941,42 @@ static void test_playlist_keyboard_end_to_end(void) {
     (void)system(rm_cmd);
 }
 
+static void test_queue_gesture_frame_logging(void) {
+    struct fake_platform_context fake;
+    struct platform_operations operations;
+    struct app_runtime runtime;
+    init_fake_platform(&fake, &operations);
+    app_initialize(&runtime, &operations);
+    struct inbound_ipc_message ready = make_aa24_message(0u, 2u, 140u);
+    app_handle_ipc_message(&runtime, &ready);
+    advance_runtime_ticks(&runtime, &fake, 9850u);
+    runtime.home.active_screen = ACTIVE_SCREEN_NOW_PLAYING_SHELL;
+    runtime.playback.has_active_track = true;
+    runtime.now_playing_entered_from_home = true;
+    runtime.now_playing.queue_sheet_open = true;
+    struct touch_event gesture[] = {
+        {TOUCH_EVENT_DOWN, 180, 30, 100}, {TOUCH_EVENT_MOVE, 330, 180, 150},
+        {TOUCH_EVENT_MOVE, 180, 330, 200}, {TOUCH_EVENT_UP, 180, 330, 250}
+    };
+    for (size_t sample = 0; sample < sizeof(gesture) / sizeof(gesture[0]); sample++) {
+        app_handle_touch_event(&runtime, &gesture[sample]);
+        fake.now_ns += sample == 2u ? 40u * NANOSECONDS_PER_MILLISECOND : BOOT_FRAME_PERIOD_NS;
+        app_handle_tick(&runtime, fake.now_ns);
+    }
+    fake.now_ns += HOME_PERF_LOG_INTERVAL_MS * NANOSECONDS_PER_MILLISECOND;
+    app_handle_tick(&runtime, fake.now_ns);
+    TEST_ASSERT_TRUE(runtime.composition_pixels != NULL);
+    TEST_ASSERT_TRUE(memcmp(runtime.composition_pixels, fake.pixels, sizeof(fake.pixels)) == 0);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing down") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "TOUCH now_playing up") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "phase=queue_rim frames=2 max_gap_ms=40 ") != NULL);
+    TEST_ASSERT_TRUE(strstr(fake.log_output, "PERF queue_layers phase=queue_rim frames=2 ") != NULL);
+    const char *engage = strstr(fake.log_output, "TOUCH now_playing engage");
+    TEST_ASSERT_TRUE(engage != NULL);
+    TEST_ASSERT_TRUE(strstr(engage + 1, "TOUCH now_playing engage") == NULL);
+    app_destroy(&runtime);
+}
+
 static void test_power_wake_resets_perf_window_counters(void) {
     struct fake_platform_context fake;
     struct platform_operations operations;
@@ -2077,7 +2113,7 @@ static void test_quick_seek_frame_buffer_matches_direct_render(void) {
     const struct framebuffer_surface direct_surface = {direct_pixels, DISPLAY_STRIDE_PIXELS};
     bool matched = true;
     bool drew_after_allocation_failure = false;
-    runtime.quick_seek_frame_allocation_attempted = true;
+    runtime.composition_allocation_attempted = true;
     for (uint32_t mode = 0u; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
         runtime.appearance_mode = modes[mode];
         for (uint32_t frame = 0u; frame < sizeof(fade_levels) / sizeof(fade_levels[0]); frame++) {
@@ -2094,8 +2130,8 @@ static void test_quick_seek_frame_buffer_matches_direct_render(void) {
             runtime.last_home_tick_ns = fake.now_ns;
             app_handle_tick(&runtime, fake.now_ns);
             if (mode == 0u && frame == 0u) {
-                drew_after_allocation_failure = runtime.quick_seek_frame_pixels == NULL;
-                runtime.quick_seek_frame_allocation_attempted = false;
+                drew_after_allocation_failure = runtime.composition_pixels == NULL;
+                runtime.composition_allocation_attempted = false;
             }
 
             struct home_render_snapshot snapshot;
@@ -2106,12 +2142,12 @@ static void test_quick_seek_frame_buffer_matches_direct_render(void) {
         }
     }
 
-    bool buffered = runtime.quick_seek_frame_pixels != NULL;
+    bool buffered = runtime.composition_pixels != NULL;
     app_destroy(&runtime);
     TEST_ASSERT_TRUE(drew_after_allocation_failure);
     TEST_ASSERT_TRUE(buffered);
     TEST_ASSERT_TRUE(matched);
-    TEST_ASSERT_TRUE(runtime.quick_seek_frame_pixels == NULL);
+    TEST_ASSERT_TRUE(runtime.composition_pixels == NULL);
 }
 
 static bool write_seek_test_cover(struct library_cover_cache *cache, uint64_t album_uid) {
@@ -2136,6 +2172,51 @@ static void render_seek_test_tick(struct app_runtime *runtime, struct fake_platf
     runtime->next_frame_ns = fake->now_ns;
     runtime->last_home_tick_ns = fake->now_ns;
     app_handle_tick(runtime, fake->now_ns);
+}
+
+static void test_queue_preview_ready_before_track_selection(void) {
+    static struct fake_platform_context fake;
+    struct platform_operations operations;
+    struct app_runtime runtime;
+    init_fake_platform(&fake, &operations);
+    app_initialize(&runtime, &operations);
+    runtime.state = UI_STATE_HOME;
+    runtime.hardware.sd_mounted = true;
+    runtime.home.active_screen = ACTIVE_SCREEN_NOW_PLAYING_SHELL;
+    runtime.now_playing_entered_from_home = true;
+    runtime.playback.has_active_track = true;
+    runtime.playback.active_track.album_uid = 1u;
+    runtime.playback.queue_total = 2u;
+    runtime.now_playing.queue_sheet_open = true;
+    runtime.now_playing.queue_window_count = 2u;
+    runtime.now_playing.queue_window[1].uid = 2u;
+
+    char directory[] = "/tmp/dialos_queue_preview_XXXXXX";
+    TEST_ASSERT_TRUE(mkdtemp(directory) != NULL);
+    char shard_directory[sizeof(directory) + sizeof("/00")];
+    snprintf(shard_directory, sizeof(shard_directory), "%s/00", directory);
+    TEST_ASSERT_EQ_I32(0, mkdir(shard_directory, 0755));
+    library_cover_cache_set_directory(&runtime.library_covers, directory);
+    TEST_ASSERT_TRUE(write_seek_test_cover(&runtime.library_covers, 2u));
+    uint32_t size = 0u;
+    const uint16_t *preview = NULL;
+    const struct timespec wait = {.tv_nsec = NANOSECONDS_PER_MILLISECOND};
+    for (uint32_t attempt = 0; attempt < 100u && preview == NULL; attempt++) {
+        render_seek_test_tick(&runtime, &fake);
+        preview = now_playing_media_get_active_cover(&runtime.now_playing_media, 2u,
+                                                     &runtime.library_covers, &size);
+        if (preview == NULL) {
+            nanosleep(&wait, NULL);
+        }
+    }
+    bool matched = preview != NULL && preview[0] == 2u && size == LIBRARY_COVER_SIZE_PX;
+    char cover_path[400];
+    library_cover_cache_format_shard_path(&runtime.library_covers, 2u, cover_path, sizeof(cover_path));
+    app_destroy(&runtime);
+    unlink(cover_path);
+    rmdir(shard_directory);
+    rmdir(directory);
+    TEST_ASSERT_TRUE(matched);
 }
 
 static void assert_seek_jump_uses_predicted_covers(bool backwards, bool skip_anchor) {
@@ -2270,6 +2351,8 @@ void run_app_tests(void) {
     RUN_TEST(test_now_playing_persistence_across_reboot_and_resume_seek);
     RUN_TEST(test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc);
     RUN_TEST(test_playlist_keyboard_end_to_end);
+    RUN_TEST(test_queue_preview_ready_before_track_selection);
+    RUN_TEST(test_queue_gesture_frame_logging);
     RUN_TEST(test_power_wake_resets_perf_window_counters);
     RUN_TEST(test_albums_performance_logs_breakdown_of_longest_frame_interval);
     RUN_TEST(test_quick_seek_frame_buffer_matches_direct_render);

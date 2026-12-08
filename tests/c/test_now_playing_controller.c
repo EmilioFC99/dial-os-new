@@ -794,8 +794,39 @@ static void test_volume_180_arc_linear_per_percent_and_center_guard(void) {
     cleanup_ctrl_temp_dir(temp_directory);
 }
 
+static void test_queue_rim_scroll(void) {
+    struct playback_engine engine = {.has_active_track = true, .queue_total = 5};
+    struct now_playing_controller controller = {.engine = &engine, .queue_sheet_open = true};
+    struct touch_event gesture[] = {
+        {TOUCH_EVENT_DOWN, 180, 30, 100}, {TOUCH_EVENT_MOVE, 330, 180, 130},
+        {TOUCH_EVENT_UP, 330, 180, 160},
+    };
+    for (size_t sample = 0; sample < sizeof(gesture) / sizeof(gesture[0]); sample++) {
+        now_playing_controller_handle_touch(&controller, &gesture[sample], NULL, NULL, NULL);
+    }
+    TEST_ASSERT_TRUE(controller.queue_sheet_open);
+    TEST_ASSERT_TRUE(fabsf(controller.queue_scroll - 1.5f) < 0.01f);
+    TEST_ASSERT_EQ_U32(2u, controller.queue_target_index);
+}
+
+static void test_queue_keeps_resident_rows_at_start(void) {
+    struct playback_engine engine = {.has_active_track = true, .queue_total = 100};
+    struct now_playing_controller controller = {
+        .engine = &engine, .queue_sheet_open = true, .queue_window_count = NP_QUEUE_WINDOW_SIZE
+    };
+    now_playing_controller_step(&controller, 0.016f, NULL, NULL, NULL);
+    TEST_ASSERT_EQ_U32(NP_QUEUE_WINDOW_SIZE, controller.queue_window_count);
+
+    controller.queue_target_index = NP_QUEUE_WINDOW_SIZE;
+    controller.queue_scroll = (float)controller.queue_target_index;
+    now_playing_controller_step(&controller, 0.016f, NULL, NULL, NULL);
+    TEST_ASSERT_EQ_U32(0u, controller.queue_window_count);
+}
+
 void run_now_playing_controller_tests(void) {
     printf("Suite: now_playing_controller\n");
+    RUN_TEST(test_queue_rim_scroll);
+    RUN_TEST(test_queue_keeps_resident_rows_at_start);
     RUN_TEST(test_tap_seek_volume_and_6_level_back_stack);
     RUN_TEST(test_bezel_volume_swipe_and_audio_started_clock_sync);
     RUN_TEST(test_polar_touch_zones_disjoint_and_boundaries);
