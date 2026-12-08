@@ -891,6 +891,18 @@ void now_playing_media_clear(struct now_playing_media *media) {
     pthread_mutex_unlock(&media->mutex);
 }
 
+static const uint16_t *get_album_preview(struct library_cover_cache *covers, uint64_t album_uid,
+                                         uint32_t *size_out) {
+    const uint16_t *preview = library_cover_cache_lookup(covers, album_uid);
+    if (preview == NULL) {
+        preview = library_cover_cache_take_prefetched(covers, album_uid);
+    }
+    if (preview != NULL && size_out != NULL) {
+        *size_out = LIBRARY_COVER_SIZE_PX;
+    }
+    return preview;
+}
+
 const uint16_t *now_playing_media_get_active_cover(struct now_playing_media *media,
                                                    uint64_t album_uid,
                                                    struct library_cover_cache *fallback_cache,
@@ -916,14 +928,7 @@ const uint16_t *now_playing_media_get_active_cover(struct now_playing_media *med
             return ready_pixels;
         }
     }
-    if (fallback_cache != NULL) {
-        const uint16_t *thumb = library_cover_cache_lookup(fallback_cache, album_uid);
-        if (thumb != NULL && size_out != NULL) {
-            *size_out = LIBRARY_COVER_SIZE_PX;
-        }
-        return thumb;
-    }
-    return NULL;
+    return get_album_preview(fallback_cache, album_uid, size_out);
 }
 
 const uint16_t *now_playing_media_get_peek_cover(struct now_playing_media *media,
@@ -951,14 +956,7 @@ const uint16_t *now_playing_media_get_peek_cover(struct now_playing_media *media
             return ready_pixels;
         }
     }
-    if (fallback_cache != NULL) {
-        const uint16_t *thumb = library_cover_cache_lookup(fallback_cache, album_uid);
-        if (thumb != NULL && size_out != NULL) {
-            *size_out = LIBRARY_COVER_SIZE_PX;
-        }
-        return thumb;
-    }
-    return NULL;
+    return get_album_preview(fallback_cache, album_uid, size_out);
 }
 
 void now_playing_media_get_lyrics_badge(struct now_playing_media *media, const char *track_path,

@@ -2172,6 +2172,51 @@ static void render_seek_test_tick(struct app_runtime *runtime, struct fake_platf
     app_handle_tick(runtime, fake->now_ns);
 }
 
+static void test_queue_preview_ready_before_track_selection(void) {
+    static struct fake_platform_context fake;
+    struct platform_operations operations;
+    struct app_runtime runtime;
+    init_fake_platform(&fake, &operations);
+    app_initialize(&runtime, &operations);
+    runtime.state = UI_STATE_HOME;
+    runtime.hardware.sd_mounted = true;
+    runtime.home.active_screen = ACTIVE_SCREEN_NOW_PLAYING_SHELL;
+    runtime.now_playing_entered_from_home = true;
+    runtime.playback.has_active_track = true;
+    runtime.playback.active_track.album_uid = 1u;
+    runtime.playback.queue_total = 2u;
+    runtime.now_playing.queue_sheet_open = true;
+    runtime.now_playing.queue_window_count = 2u;
+    runtime.now_playing.queue_window[1].uid = 2u;
+
+    char directory[] = "/tmp/dialos_queue_preview_XXXXXX";
+    TEST_ASSERT_TRUE(mkdtemp(directory) != NULL);
+    char shard_directory[sizeof(directory) + sizeof("/00")];
+    snprintf(shard_directory, sizeof(shard_directory), "%s/00", directory);
+    TEST_ASSERT_EQ_I32(0, mkdir(shard_directory, 0755));
+    library_cover_cache_set_directory(&runtime.library_covers, directory);
+    TEST_ASSERT_TRUE(write_seek_test_cover(&runtime.library_covers, 2u));
+    uint32_t size = 0u;
+    const uint16_t *preview = NULL;
+    const struct timespec wait = {.tv_nsec = NANOSECONDS_PER_MILLISECOND};
+    for (uint32_t attempt = 0; attempt < 100u && preview == NULL; attempt++) {
+        render_seek_test_tick(&runtime, &fake);
+        preview = now_playing_media_get_active_cover(&runtime.now_playing_media, 2u,
+                                                     &runtime.library_covers, &size);
+        if (preview == NULL) {
+            nanosleep(&wait, NULL);
+        }
+    }
+    bool matched = preview != NULL && preview[0] == 2u && size == LIBRARY_COVER_SIZE_PX;
+    char cover_path[400];
+    library_cover_cache_format_shard_path(&runtime.library_covers, 2u, cover_path, sizeof(cover_path));
+    app_destroy(&runtime);
+    unlink(cover_path);
+    rmdir(shard_directory);
+    rmdir(directory);
+    TEST_ASSERT_TRUE(matched);
+}
+
 static void assert_seek_jump_uses_predicted_covers(bool backwards, bool skip_anchor) {
     static struct fake_platform_context fake;
     struct platform_operations operations;
@@ -2304,6 +2349,7 @@ void run_app_tests(void) {
     RUN_TEST(test_now_playing_persistence_across_reboot_and_resume_seek);
     RUN_TEST(test_now_playing_bezel_volume_swipe_updates_runtime_and_ipc);
     RUN_TEST(test_playlist_keyboard_end_to_end);
+    RUN_TEST(test_queue_preview_ready_before_track_selection);
     RUN_TEST(test_queue_gesture_frame_logging);
     RUN_TEST(test_power_wake_resets_perf_window_counters);
     RUN_TEST(test_albums_performance_logs_breakdown_of_longest_frame_interval);

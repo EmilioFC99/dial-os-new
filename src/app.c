@@ -528,6 +528,26 @@ static bool prefetch_seek_album_covers(struct app_runtime *runtime,
     return true;
 }
 
+static void prefetch_playback_covers(struct app_runtime *runtime) {
+    const struct now_playing_controller *controller = &runtime->now_playing;
+    uint64_t album_uids[LIBRARY_COVER_PREFETCH_LIMIT] = {runtime->playback.active_track.album_uid};
+    uint32_t count = 1u;
+    if (controller->queue_sheet_open) {
+        uint32_t first_slot = (uint32_t)fmaxf(0.0f, floorf(controller->queue_scroll));
+        for (uint32_t slot = first_slot; count < LIBRARY_COVER_PREFETCH_LIMIT &&
+             slot < runtime->playback.queue_total; slot++) {
+            const struct library_db_row *row = now_playing_controller_get_queue_row(controller, slot);
+            if (row == NULL) {
+                break;
+            }
+            album_uids[count++] = row->uid;
+        }
+    } else if (controller->skip_peek_valid) {
+        album_uids[count++] = controller->skip_peek_cache.target_track.album_uid;
+    }
+    library_cover_cache_prefetch(&runtime->library_covers, album_uids, count);
+}
+
 static struct framebuffer_surface quick_seek_draw_surface(
     struct app_runtime *runtime, const struct framebuffer_surface *display_surface) {
     if (!runtime->quick_seek_frame_allocation_attempted) {
@@ -721,7 +741,12 @@ static bool render_home_screen(struct app_runtime *runtime) {
     if (frame_milliseconds >= FRAME_SLOW_THRESHOLD_MS) {
         runtime->perf_window_slow_frames++;
     }
-    if (!prefetch_seek_album_covers(runtime, albums)) {
+    if (albums == NULL && runtime->hardware.sd_mounted && runtime->playback.has_active_track &&
+        (runtime->home.active_screen == ACTIVE_SCREEN_NOW_PLAYING_SHELL ||
+         runtime->home.active_screen == ACTIVE_SCREEN_HOME)) {
+        runtime->seek_cover_prediction_active = false;
+        prefetch_playback_covers(runtime);
+    } else if (!prefetch_seek_album_covers(runtime, albums)) {
         if (DIALOS_ALBUMS_PREFETCH) {
             prefetch_albums_covers(runtime, albums);
         } else {
