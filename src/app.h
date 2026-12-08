@@ -174,8 +174,8 @@ struct app_runtime {
     uint64_t last_albums_view_generation;
     float last_albums_scroll_position;
     bool has_last_albums_scroll_position;
-    uint32_t *quick_seek_frame_pixels;
-    bool quick_seek_frame_allocation_attempted;
+    uint32_t *composition_pixels;
+    bool composition_allocation_attempted;
     float albums_prefetch_scroll_position;
     bool albums_prefetch_backwards;
     int32_t seek_cover_prediction_anchor;

@@ -548,20 +548,20 @@ static void prefetch_playback_covers(struct app_runtime *runtime) {
     library_cover_cache_prefetch(&runtime->library_covers, album_uids, count);
 }
 
-static struct framebuffer_surface quick_seek_draw_surface(
+static struct framebuffer_surface composition_surface(
     struct app_runtime *runtime, const struct framebuffer_surface *display_surface) {
-    if (!runtime->quick_seek_frame_allocation_attempted) {
-        runtime->quick_seek_frame_allocation_attempted = true;
-        runtime->quick_seek_frame_pixels =
-            malloc(SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(*runtime->quick_seek_frame_pixels));
+    if (!runtime->composition_allocation_attempted) {
+        runtime->composition_allocation_attempted = true;
+        runtime->composition_pixels =
+            malloc(SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(*runtime->composition_pixels));
     }
-    if (runtime->quick_seek_frame_pixels == NULL) {
+    if (runtime->composition_pixels == NULL) {
         return *display_surface;
     }
-    return (struct framebuffer_surface){runtime->quick_seek_frame_pixels, SCREEN_WIDTH};
+    return (struct framebuffer_surface){runtime->composition_pixels, SCREEN_WIDTH};
 }
 
-static void copy_quick_seek_frame(const struct framebuffer_surface *display_surface,
+static void copy_composed_frame(const struct framebuffer_surface *display_surface,
                                   const uint32_t *frame_pixels) {
     const size_t row_bytes = SCREEN_WIDTH * sizeof(*frame_pixels);
     if (display_surface->stride_pixels == SCREEN_WIDTH) {
@@ -629,7 +629,7 @@ static bool render_home_screen(struct app_runtime *runtime) {
         if (albums != NULL && runtime->library.seek_hud_alpha > 0.01f) {
             /* The full-screen dim reads every pixel. Compose in RAM so the mapped
              * framebuffer receives sequential writes without alpha readback. */
-            draw_surface = quick_seek_draw_surface(runtime, &surface);
+            draw_surface = composition_surface(runtime, &surface);
             seek_buffered = draw_surface.pixels != surface.pixels;
         }
         struct home_render_snapshot snapshot;
@@ -637,7 +637,7 @@ static bool render_home_screen(struct app_runtime *runtime) {
         render_draw_home_with_library_frame(&draw_surface, &snapshot, &runtime->library);
         if (seek_buffered) {
             uint64_t copy_start_nanoseconds = platform->monotonic_ns(platform->context);
-            copy_quick_seek_frame(&surface, draw_surface.pixels);
+            copy_composed_frame(&surface, draw_surface.pixels);
             seek_copy_nanoseconds =
                 platform->monotonic_ns(platform->context) - copy_start_nanoseconds;
         }
@@ -1552,8 +1552,8 @@ void app_destroy(struct app_runtime *runtime) {
     library_controller_destroy(&runtime->library);
     library_cover_cache_destroy(&runtime->library_covers);
     library_db_scanner_destroy(&runtime->library_scanner);
-    free(runtime->quick_seek_frame_pixels);
-    runtime->quick_seek_frame_pixels = NULL;
+    free(runtime->composition_pixels);
+    runtime->composition_pixels = NULL;
     if (runtime->library_db_open_ok) {
         library_db_close(&runtime->library_db);
         runtime->library_db_open_ok = false;

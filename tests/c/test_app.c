@@ -2111,7 +2111,7 @@ static void test_quick_seek_frame_buffer_matches_direct_render(void) {
     const struct framebuffer_surface direct_surface = {direct_pixels, DISPLAY_STRIDE_PIXELS};
     bool matched = true;
     bool drew_after_allocation_failure = false;
-    runtime.quick_seek_frame_allocation_attempted = true;
+    runtime.composition_allocation_attempted = true;
     for (uint32_t mode = 0u; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
         runtime.appearance_mode = modes[mode];
         for (uint32_t frame = 0u; frame < sizeof(fade_levels) / sizeof(fade_levels[0]); frame++) {
@@ -2128,8 +2128,8 @@ static void test_quick_seek_frame_buffer_matches_direct_render(void) {
             runtime.last_home_tick_ns = fake.now_ns;
             app_handle_tick(&runtime, fake.now_ns);
             if (mode == 0u && frame == 0u) {
-                drew_after_allocation_failure = runtime.quick_seek_frame_pixels == NULL;
-                runtime.quick_seek_frame_allocation_attempted = false;
+                drew_after_allocation_failure = runtime.composition_pixels == NULL;
+                runtime.composition_allocation_attempted = false;
             }
 
             struct home_render_snapshot snapshot;
@@ -2140,12 +2140,12 @@ static void test_quick_seek_frame_buffer_matches_direct_render(void) {
         }
     }
 
-    bool buffered = runtime.quick_seek_frame_pixels != NULL;
+    bool buffered = runtime.composition_pixels != NULL;
     app_destroy(&runtime);
     TEST_ASSERT_TRUE(drew_after_allocation_failure);
     TEST_ASSERT_TRUE(buffered);
     TEST_ASSERT_TRUE(matched);
-    TEST_ASSERT_TRUE(runtime.quick_seek_frame_pixels == NULL);
+    TEST_ASSERT_TRUE(runtime.composition_pixels == NULL);
 }
 
 static bool write_seek_test_cover(struct library_cover_cache *cache, uint64_t album_uid) {
